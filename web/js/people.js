@@ -39,7 +39,7 @@ export async function peopleView(view) {
           data.loose ? h('a', { class: 'btn', href: '#/who/loose', html: `${icon('face')}零散的臉 ${num(data.loose)}` }) : null))),
     );
     if (!st.features.faces) {
-      page.append(h('div', { class: 'card' }, h('h2', {}, '人臉辨識尚未啟用'), h('p', { class: 'sub' }, st.features.faces_error || '找不到人臉模型，請執行 tools\\setup_assets.py 下載。')));
+      page.append(h('div', { class: 'card' }, h('h2', {}, '人臉辨識尚未啟用'), h('p', { class: 'sub' }, st.features.faces_error || '還沒有人臉模型。再執行一次「時地人安裝檔」就能補上。')));
       return;
     }
     if (!ps.length) {

@@ -114,7 +114,7 @@ export async function api(path, opts = {}) {
   if (res.status === 410 && data?.code === 'no_library' && libId) switchLibrary(0);    // 這位使用者已被移除
   if (!res.ok) {
     const d = data && data.detail;
-    throw new Error(typeof d === 'string' ? d : (Array.isArray(d) ? '輸入格式不正確' : `連線錯誤（${res.status}）`));
+    throw Object.assign(new Error(typeof d === 'string' ? d : (Array.isArray(d) ? '輸入格式不正確' : `連線錯誤（${res.status}）`)), { status: res.status });
   }
   return data;
 }

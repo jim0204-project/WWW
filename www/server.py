@@ -1194,7 +1194,10 @@ def publish_info():
 def publish_settings(b: GitHubIn):
     try:
         if b.url is not None:
-            publish.set_remote(b.url, b.allow_public)
+            try:
+                publish.set_remote(b.url, b.allow_public)
+            except publish.PublicRepo as e:
+                raise HTTPException(409, str(e)) from e
         if b.auto is not None:
             cfg.set(github_auto=b.auto)
     except ValueError as e:

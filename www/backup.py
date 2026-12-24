@@ -30,7 +30,7 @@ MODEL_DIR = "模型"
 MODEL_FILES = ("clip_vitb16_visual.onnx", "face_junk.npy")
 TMP = DATA / "backup-tmp"
 PENDING = DATA / "restore-ready"
-LOCAL_KEYS = ("port", "remote_enabled", "backup_dir", "backup_days", "backup_models", "github_auto")   # 這台電腦自己的設定，不隨備份還原
+LOCAL_KEYS = ("port", "remote_enabled", "backup_dir", "backup_days", "backup_models", "github_auto", "github_public_ok")   # 這台電腦自己的設定，不隨備份還原
 
 _lock = threading.Lock()
 state: dict = {"running": False, "message": "", "error": None}

@@ -16,7 +16,7 @@ export async function categoriesView(view) {
     const left = Math.max(0, d.images - d.done), top = view.scrollTop;
     page.replaceChildren(
       frozen(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '分類'),
-        h('p', {}, !d.available ? '找不到分類模型（data\\models\\clip_vitb16_visual.onnx）。'
+        h('p', {}, !d.available ? '還沒有分類模型。再執行一次「時地人安裝檔」，在「模型與資料」那一步勾選分類模型就會補上。'
           : left ? `已分析 ${num(d.done)} / ${num(d.images)} 張照片，結果會持續增加` : `依照片內容自動分成 ${num(d.categories.length)} 類，全部在這台電腦上辨識`)))),
       d.categories.length ? h('div', { class: 'cats' }, d.categories.map((c) => h('a', { class: 'cat', href: `#/category/${c.key}` },
         h('span', { class: `mosaic n${Math.min(4, c.covers.length)}` }, c.covers.map((id) => h('img', { src: `/thumb/${id}`, loading: 'lazy', alt: '' }))),

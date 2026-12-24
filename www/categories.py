@@ -130,7 +130,9 @@ class Classifier:
                 return False
 
     def embed(self, ims: list[Image.Image]) -> np.ndarray:
-        return self._sess.run(None, {"image": np.stack([_tensor(i) for i in ims])})[0]
+        x = np.stack([_tensor(i) for i in ims])
+        e = self._sess.run([self._sess.get_outputs()[0].name], {self._sess.get_inputs()[0].name: x})[0]
+        return e / np.linalg.norm(e, axis=1, keepdims=True)      # 公開下載的那一版沒有先正規化
 
     def decide(self, emb: np.ndarray, flags: list[int], camera: list[bool]) -> list[str | None]:
         self._load_text()

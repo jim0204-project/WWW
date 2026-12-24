@@ -45,6 +45,7 @@ def source_hash() -> str:
 
 def build() -> Path:
     ver = version()
+    meta = json.loads((ROOT / "tools" / "assets.json").read_text(encoding="utf-8"))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in files():
@@ -55,13 +56,13 @@ def build() -> Path:
         (t / "Version.cs").write_text(
             "using System.Reflection;\n[assembly: AssemblyTitle(\"時地人 WWW 安裝程式\")]\n[assembly: AssemblyProduct(\"時地人 WWW\")]\n"
             f"[assembly: AssemblyVersion(\"{ver}.0\")]\n[assembly: AssemblyFileVersion(\"{ver}.0\")]\n"
-            f"static class Build {{ public const string Version = \"{ver}\"; }}\n", encoding="utf-8-sig")
+            f"static class Build {{ public const string Version = \"{ver}\", Repo = \"{meta['repo']}\"; public const int Setup = {int(meta['setup'])}; }}\n", encoding="utf-8-sig")
         out = t / "setup.exe"
         r = subprocess.run([
             str(CSC), "/nologo", "/target:winexe", "/optimize+", "/codepage:65001", f"/out:{out}",
             f"/win32icon:{ROOT / 'web' / 'icons' / 'app.ico'}", f"/win32manifest:{ROOT / 'installer' / 'app.manifest'}",
             f"/resource:{t / 'payload.zip'},payload.zip", f"/resource:{ROOT / 'web' / 'icons' / 'icon-64.png'},icon.png",
-            "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.IO.Compression.dll",
+            "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.IO.Compression.dll", "/r:System.Web.Extensions.dll",
             str(ROOT / "installer" / "Setup.cs"), str(t / "Version.cs")],
             capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode or not out.exists():

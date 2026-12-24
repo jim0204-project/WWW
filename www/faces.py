@@ -94,7 +94,7 @@ class FaceEngine:
             if self._det is not None and self._rec is not None:
                 return True
             if not self.available:
-                self.error = "尚未下載人臉模型（請執行 tools/setup_assets.py）"
+                self.error = "還沒有人臉模型。再執行一次「時地人安裝檔」，在「模型與資料」那一步勾選人臉模型就會補上。"
                 return False
             try:
                 import cv2

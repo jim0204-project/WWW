@@ -5,6 +5,30 @@
 
 所有分析都在這台電腦上完成，照片不會上傳到任何地方。
 
+## 下載與安裝
+
+### [⬇ 下載「時地人安裝檔.exe」](https://github.com/jim0204-project/WWW/raw/main/%E6%99%82%E5%9C%B0%E4%BA%BA%E5%AE%89%E8%A3%9D%E6%AA%94.exe)
+
+需要 Windows 10 / 11（64 位元）、網路，以及約 1.5 GB 的空間。
+
+1. **執行下載的檔案**。安裝檔沒有數位簽章，瀏覽器或 Windows 可能會提醒：
+   瀏覽器選「保留」；Windows 出現藍色視窗時按「其他資訊 → 仍要執行」。
+2. **安裝位置與埠號**：安裝檔會先到這個倉庫抓最新版。不確定就用預設值。
+3. **需要的程式**：檢查 Python、Visual C++ 執行元件、FFmpeg，缺的可以勾選「自動安裝」，或按「自己下載」。
+4. **模型與資料**：每一項都可以選「自動下載」、「自己下載」後選檔案，或先略過。
+
+   | 項目 | 用途 | 大小 | 來源 |
+   | --- | --- | --- | --- |
+   | YuNet | 找出人臉 | 0.2 MB | OpenCV Zoo |
+   | ArcFace（buffalo_l） | 認出同一個人（僅限非商業用途） | 275 MB | InsightFace |
+   | CLIP ViT-B/16 | 照片分類 | 329 MB | OpenAI，ONNX 版由 Xenova 提供 |
+   | cities1000 等 | 離線地名 | 13 MB | GeoNames |
+
+5. **要不要從外面用手機看**：要的話會協助安裝 Tailscale，並說明怎麼設定。
+6. 裝好後打開「時地人」，到「設定」選照片資料夾就會開始整理。
+
+**更新**：再執行一次安裝檔（舊的也可以，會自動抓最新版），照片索引、人名和設定都會保留。
+
 ## 啟動
 
 | 方式 | 說明 |
@@ -61,17 +85,13 @@
 | `data\models`、`data\geo` | 人臉模型、地名資料 |
 | `data\www.log` | 執行記錄 |
 
-## 安裝 / 搬到別台電腦
+## 搬到別台電腦
 
 1. 舊電腦：「設定 → 資料庫備份」選一個資料夾（隨身碟或外接硬碟），按「立即備份」。
-2. 把 專案資料夾最上層的 `時地人安裝檔.exe`（也可在「設定 → 程式碼備份與安裝檔」下載）拿到新電腦執行。
-   安裝檔會檢查 Python、VC++ 執行元件、FFmpeg、Tailscale，可勾選自動安裝（使用 winget）或自己到官方網站下載；
-   可以選安裝位置、埠號，以及要不要遠端操作。沒有數位簽章，Windows 第一次會提醒，按「其他資訊 → 仍要執行」。
+2. 新電腦：用上面的安裝檔安裝。
 3. 新電腦：「設定 → 資料庫備份」選剛才的備份資料夾 →「還原」，再到「照片資料夾」選照片放的位置。
 
-同一個安裝檔也用來更新：選原本的安裝位置，索引、人名和設定都會保留。需要 Windows 10 / 11（64 位元）。
-
-不用安裝檔時：
+不用安裝檔時（在這個倉庫的資料夾裡執行）：
 
 ```powershell
 py -3.10 -m venv .venv
@@ -80,25 +100,22 @@ py -3.10 -m venv .venv
 .venv\Scripts\python.exe tools\configure.py --port 8088 --remote 0
 ```
 
-分類模型（`clip_vitb16_visual.onnx`，345 MB）沒有放在安裝檔裡，會跟著資料庫備份一起帶過去。要重建時，用裝有 torch 與 open_clip 的 Python：
-
-```powershell
-python tools\build_category_model.py "$HOME\.cache\clip\ViT-B-16.pt" data\models
-```
+模型清單、下載網址與 SHA-256 在 `tools\assets.json`。分類的文字特徵由 `tools\build_category_model.py` 產生。
 
 ## 資料庫備份
 
 「設定 → 資料庫備份」：每天或每週自動備份到選好的資料夾，保留最近 10 份。內容是所有使用者的資料庫與設定（人名、日期修正、分類、地點），
 **不含照片原檔**。還原時目前的資料庫會先移到 `data\還原前-<時間>`。縮圖不備份，會自動重建。
 
-## 程式碼備份（GitHub）與安裝檔
+## 程式碼上傳與安裝檔（開發用）
 
 只有原始的那一份（有 `.git` 的資料夾）會動作：啟動後與每小時檢查一次，程式碼有變動就重做安裝檔、記錄一個版本，設定了 GitHub 倉庫就上傳。
-`data\`（照片索引、人臉、人名、設定、模型）與 `.venv\` 不會上傳；上傳前會再檢查有沒有混進這台電腦的路徑、網址或信箱，公開的倉庫會拒絕。
-手動製作安裝檔：`.venv\Scripts\python.exe -m tools.build_installer`。
+只上傳 `www/publish.py` 裡列出的位置與檔案種類；`data\`（照片索引、人臉、人名、設定、模型）不會上傳，並會檢查有沒有混進這台電腦的路徑、網址、信箱或人名。
+手動製作安裝檔：`.venv\Scripts\python.exe -m tools.build_installer`。`tools\assets.json` 的 `setup` 加 1，代表舊的安裝檔裝不了新版，會請對方重新下載。
 
 ## 授權與資料來源
 
 - 人臉特徵模型 ArcFace `w600k_r50`（InsightFace buffalo_l）**僅限非商業用途**；人臉偵測 YuNet（OpenCV Zoo，MIT）。
+- 分類模型 CLIP ViT-B/16（OpenAI，MIT），ONNX 檔案來自 Hugging Face `Xenova/clip-vit-base-patch16`。
 - 地圖底圖 © OpenStreetMap contributors（瀏覽地圖時會向 OpenStreetMap 下載圖磚）。
 - 地名資料 © GeoNames（CC BY 4.0）；簡繁轉換使用 OpenCC 字典。

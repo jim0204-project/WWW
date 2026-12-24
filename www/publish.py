@@ -1,7 +1,8 @@
 """程式碼備份到 GitHub、自動重做安裝檔。只有「原始的那一份」（有 .git 的資料夾）才會動作，安裝出來的電腦不會。
 
 程式碼有變動 → 重做安裝檔 → 記錄一個版本（commit）→ 有設定 GitHub 就上傳。
-照片、資料庫、模型、設定都在 data\\，被 .gitignore 排除；上傳前再檢查一次沒有混進私人資料。
+照片、資料庫、模型、設定都在 data\\，被 .gitignore 排除；只上傳 ALLOW 列出的位置與檔案種類，
+上傳前再檢查一次沒有混進私人資料。倉庫是公開的話，要使用者在設定頁確認過才會上傳。
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 import time
@@ -25,9 +27,13 @@ EXE = ROOT / "時地人安裝檔.exe"
 BUILD_INFO = ROOT / "installer" / "build.json"
 URL = re.compile(r"^(?:https://)?(?:www\.)?github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
 MAX_FILE = 20 * 1024 * 1024
+# 放在專案資料夾裡的其他東西（照片、文件…）一律不上傳
+ALLOW = (".gitignore", ".gitattributes", "README.md", "app.pyw", "start.bat", "requirements.txt", "時地人安裝檔.exe",
+         "www", "web", "tools", "assets", "installer")
+TEXT = (".py", ".pyw", ".js", ".css", ".html", ".md", ".txt", ".json", ".bat", ".cs", ".webmanifest", ".manifest", ".svg", "")
 
 _lock = threading.Lock()
-state: dict = {"running": False, "message": "", "error": None, "last_push": None}
+state: dict = {"running": False, "message": "", "error": None, "last_push": None, "public": None}
 
 
 def git(*args: str, timeout: float = 60, interactive: bool = False, check: bool = True) -> str:
@@ -66,7 +72,8 @@ def info() -> dict:
     return {"available": True, "url": url, "auto": bool(cfg.get("github_auto")), "installer": built if EXE.exists() else None,
             "installer_size": EXE.stat().st_size if EXE.exists() else 0,
             "ahead": int(ahead) if ahead.isdigit() else None, "last_push": state["last_push"] or cfg.get("github_last_push"),
-            **{k: state[k] for k in ("running", "message", "error")}}
+            **{k: state[k] for k in ("running", "message", "error")},
+            "public": bool(cfg.get("github_public_ok")) if state["public"] is None else state["public"]}
 
 
 def _is_public(owner: str, repo: str) -> bool:
@@ -83,6 +90,10 @@ def _is_public(owner: str, repo: str) -> bool:
         raise ValueError("連不上 GitHub，請確認網路後再試") from e
 
 
+class PublicRepo(ValueError):
+    """公開的倉庫，還沒有確認要用。"""
+
+
 def set_remote(url: str, allow_public: bool = False) -> None:
     if not available():
         raise ValueError("這一份程式不是原始資料夾，不能設定上傳")
@@ -93,8 +104,11 @@ def set_remote(url: str, allow_public: bool = False) -> None:
     m = URL.match(url.strip())
     if not m:
         raise ValueError("網址格式不對，應該像 https://github.com/帳號/倉庫名稱")
-    if not allow_public and _is_public(m[1], m[2]):
-        raise ValueError("這個倉庫是公開的，任何人都看得到。請到 GitHub 把它改成 Private 再設定。")
+    public = _is_public(m[1], m[2])
+    if public and not allow_public:
+        raise PublicRepo("這個倉庫是公開的，任何人都看得到程式碼、下載得到安裝檔。")
+    cfg.set(github_public_ok=public)
+    state["public"] = public
     full = f"https://{m[1]}@github.com/{m[1]}/{m[2]}.git"      # 帶帳號：電腦上有好幾個 GitHub 帳號時選對的那個
     git("remote", *(["set-url"] if remote_url() else ["add"]), "origin", full)
     state["error"] = None
@@ -109,7 +123,21 @@ def _private_words() -> list[str]:
     mail = git("config", "--global", "user.email", check=False)
     if "@" in mail:
         words.append(mail)
-    return [w.lower() for w in words if len(w) > 4]
+    words = [w for w in words if len(w) > 4]
+    for p in (ROOT / "data").glob("www*.db"):                  # 命名過的人名（太短的容易和一般文字混淆，不列入）
+        if not re.fullmatch(r"www(-\d+)?\.db", p.name):
+            continue
+        try:
+            c = sqlite3.connect(f"{p.as_uri()}?mode=ro", uri=True)
+            try:
+                words += [r[0].strip() for r in c.execute("SELECT name FROM persons WHERE name IS NOT NULL") if len(r[0].strip()) >= 3]
+            finally:
+                c.close()
+        except sqlite3.Error as e:
+            raise RuntimeError(f"無法讀取人名來檢查隱私，先不上傳（{e}）") from e
+    words += [str(x["photo_dir"]) for x in cfg.libraries() if len(str(x["photo_dir"] or "")) > 4]
+    words += [cfg.get("backup_dir")] if len(cfg.get("backup_dir") or "") > 4 else []
+    return [w.lower() for w in words]
 
 
 def check_private(files: list[str]) -> list[str]:
@@ -119,14 +147,15 @@ def check_private(files: list[str]) -> list[str]:
         p = ROOT / f
         if not p.is_file():
             continue
-        if f.startswith(("data/", ".venv/")) or p.suffix.lower() in (".db", ".lnk", ".log", ".zip", ".onnx", ".jpg", ".jpeg", ".heic", ".mp4", ".mov"):
+        ext = p.suffix.lower()
+        if not (ext in TEXT or f == EXE.name or f.startswith("web/icons/") and ext in (".png", ".ico") or f.startswith("assets/models/") and ext == ".npz"):
             bad.append(f"{f}（不該上傳的檔案）")
         elif p.stat().st_size > MAX_FILE:
             bad.append(f"{f}（檔案太大）")
-        elif p.suffix.lower() in (".py", ".pyw", ".js", ".css", ".html", ".md", ".txt", ".json", ".bat", ".cs", ".webmanifest", ".svg", ".xml", ""):
+        elif ext in TEXT:
             text = p.read_text(encoding="utf-8", errors="ignore").lower()
             if any(w in text for w in words):
-                bad.append(f"{f}（內容有這台電腦的路徑、網址或信箱）")
+                bad.append(f"{f}（內容有這台電腦的路徑、網址、信箱或人名）")
     return bad
 
 
@@ -136,7 +165,7 @@ def commit() -> bool:
 
     state["message"] = "重做安裝檔"
     build_installer.build_if_changed()
-    git("add", "-A")
+    git("add", "-A", "--", *(a for a in ALLOW if (ROOT / a).exists() or git("ls-files", "--", a)))
     names = [n for n in git("diff", "--cached", "--name-only", "-z").split("\0") if n]
     if not names:
         return False
@@ -159,6 +188,11 @@ def run(interactive: bool = False) -> None:
             branch = git("rev-parse", "--abbrev-ref", "HEAD")
             tip = git("rev-parse", "HEAD")
             if interactive or git("rev-parse", "@{u}", check=False) != tip:
+                m = URL.match(remote_url())
+                if m:
+                    state["public"] = _is_public(m[1], m[2])
+                    if state["public"] and not cfg.get("github_public_ok"):
+                        raise RuntimeError("這個倉庫變成公開的了，先不上傳。確定要公開的話，到設定頁再按一次「儲存」並確認。")
                 state["message"] = "上傳到 GitHub"
                 git("push", "-u", "origin", branch, timeout=600, interactive=interactive)
                 state["last_push"] = time.time()

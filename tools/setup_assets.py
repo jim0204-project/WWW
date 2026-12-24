@@ -1,122 +1,133 @@
-"""下載「時地人 WWW」需要的外部資源（只需執行一次，可重複執行，已存在的會略過）。
+"""準備「時地人 WWW」需要的模型與資料（清單在 assets.json）。可重複執行，已存在的會略過。
 
-  1. 人臉偵測模型  YuNet            (OpenCV Zoo, ~230 KB)
-  2. 人臉特徵模型  ArcFace w600k_r50 (InsightFace buffalo_l, 壓縮檔 ~280 MB，僅限非商業用途)
-  3. 離線地名資料  GeoNames cities1000 (~10 MB, CC BY 4.0)
-  4. 地圖元件      Leaflet 1.9.4
-
-執行： .venv\\Scripts\\python.exe tools\\setup_assets.py
+  .venv\\Scripts\\python.exe tools\\setup_assets.py                       全部下載
+  .venv\\Scripts\\python.exe tools\\setup_assets.py --skip category       不要分類模型
+  .venv\\Scripts\\python.exe tools\\setup_assets.py --file D:\\buffalo_l.zip  用自己下載好的檔案
 """
 from __future__ import annotations
 
-import io
+import argparse
+import hashlib
+import json
 import shutil
 import sys
+import time
 import urllib.request
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MODELS = ROOT / "data" / "models"
-GEO = ROOT / "data" / "geo"
-VENDOR = ROOT / "web" / "vendor"
+ITEMS = json.loads((Path(__file__).parent / "assets.json").read_text(encoding="utf-8"))["items"]
 UA = {"User-Agent": "Mozilla/5.0 (photo-organizer setup)"}
 
 
-def fetch(url: str, dest: Path, min_size: int = 1) -> bool:
-    if dest.exists() and dest.stat().st_size >= min_size:
-        print(f"  已存在  {dest.name}")
-        return True
+def ready(f: dict) -> bool:
+    p = ROOT / f["dest"]
+    return p.exists() and p.stat().st_size >= f["min"]
+
+
+def fetch(url: str, part: Path) -> None:
+    """下載到 part；中斷時從斷掉的地方接著下載。"""
+    for attempt in range(4):
+        have = part.stat().st_size if part.exists() else 0
+        try:
+            req = urllib.request.Request(url, headers={**UA, **({"Range": f"bytes={have}-"} if have else {})})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if have and r.status != 206:                 # 伺服器不支援續傳：重來
+                    have = 0
+                total = have + int(r.headers.get("Content-Length") or 0)
+                done, last = have, -1
+                with open(part, "ab" if have else "wb") as f:
+                    while chunk := r.read(1 << 20):
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total > 5 << 20 and done * 10 // total != last:
+                            last = done * 10 // total
+                            print(f"已下載 {last * 10}%（{done >> 20} / {total >> 20} MB）", flush=True)
+                if total > have and done < total:
+                    raise OSError("連線中斷")
+            return
+        except OSError as e:
+            if getattr(e, "code", 0) == 416:                 # 之前其實已經下載完，或殘檔不對：重來
+                part.unlink(missing_ok=True)
+            if attempt == 3:
+                raise
+            print(f"連線中斷，重試（{e}）", flush=True)
+            time.sleep(2 * (attempt + 1))
+
+
+def place(f: dict, src: Path) -> None:
+    """把下載好的（或使用者自己選的）檔案放到定位；壓縮檔只取需要的那一個，並核對內容。"""
+    dest = ROOT / f["dest"]
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
-    print(f"  下載中  {url}")
+    tmp = dest.with_name(dest.name + ".new")
     try:
-        req = urllib.request.Request(url, headers=UA)
-        with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
-            total = int(r.headers.get("Content-Length") or 0)
-            done = 0
-            last = -1
-            while True:
-                chunk = r.read(1 << 20)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if total:
-                    pct = done * 100 // total
-                    if pct // 10 != last:
-                        last = pct // 10
-                        print(f"    {pct:3d}%  ({done >> 20} / {total >> 20} MB)", flush=True)
-        if tmp.stat().st_size < min_size:
-            raise RuntimeError(f"檔案過小（{tmp.stat().st_size} bytes）")
+        if f.get("member") and zipfile.is_zipfile(src):
+            with zipfile.ZipFile(src) as z:
+                name = next((n for n in z.namelist() if n.rsplit("/", 1)[-1] == f["member"]), None)
+                if not name:
+                    raise ValueError(f"壓縮檔裡沒有 {f['member']}")
+                with z.open(name) as a, open(tmp, "wb") as b:
+                    shutil.copyfileobj(a, b, 1 << 20)
+        else:
+            shutil.copyfile(src, tmp)
+        if tmp.stat().st_size < f["min"]:
+            raise ValueError("檔案不完整")
+        if f.get("sha256"):
+            h = hashlib.sha256()
+            with open(tmp, "rb") as a:
+                while chunk := a.read(1 << 20):
+                    h.update(chunk)
+            if h.hexdigest() != f["sha256"]:
+                raise ValueError("檔案內容和官方版本不同，沒有採用")
         tmp.replace(dest)
-        return True
-    except Exception as e:  # noqa: BLE001
-        print(f"  失敗    {dest.name}: {e}")
+    finally:
         tmp.unlink(missing_ok=True)
-        return False
+
+
+def names(f: dict) -> set[str]:
+    return {f["url"].rsplit("/", 1)[-1].lower(), Path(f["dest"]).name.lower(), f.get("member", "").lower()} - {""}
 
 
 def main() -> int:
-    ok = True
-    print("[1/4] 人臉偵測模型 YuNet")
-    ok &= fetch(
-        "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
-        MODELS / "face_detection_yunet_2023mar.onnx", 100_000)
-
-    print("[2/4] 人臉特徵模型 ArcFace (buffalo_l)")
-    rec = MODELS / "w600k_r50.onnx"
-    if rec.exists() and rec.stat().st_size > 100_000_000:
-        print("  已存在  w600k_r50.onnx")
-    else:
-        z = MODELS / "buffalo_l.zip"
-        if fetch("https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip",
-                 z, 200_000_000):
-            with zipfile.ZipFile(z) as zf:
-                name = next(n for n in zf.namelist() if n.endswith("w600k_r50.onnx"))
-                with zf.open(name) as src, open(rec, "wb") as dst:
-                    shutil.copyfileobj(src, dst)
-            z.unlink(missing_ok=True)
-            print("  已解出  w600k_r50.onnx")
-        else:
-            ok = False
-
-    print("[3/4] 離線地名資料 GeoNames")
-    cities = GEO / "cities1000.txt"
-    if cities.exists() and cities.stat().st_size > 10_000_000:
-        print("  已存在  cities1000.txt")
-    else:
-        z = GEO / "cities1000.zip"
-        if fetch("https://download.geonames.org/export/dump/cities1000.zip", z, 1_000_000):
-            with zipfile.ZipFile(z) as zf:
-                zf.extract("cities1000.txt", GEO)
-            z.unlink(missing_ok=True)
-        else:
-            ok = False
-    ok &= fetch("https://download.geonames.org/export/dump/admin1CodesASCII.txt",
-                GEO / "admin1CodesASCII.txt", 10_000)
-    ok &= fetch("https://download.geonames.org/export/dump/countryInfo.txt",
-                GEO / "countryInfo.txt", 10_000)
-    tw = GEO / "TW.txt"   # 台灣細到鄉鎮市區 / 村里
-    if tw.exists() and tw.stat().st_size > 1_000_000:
-        print("  已存在  TW.txt")
-    else:
-        z = GEO / "TW.zip"
-        if fetch("https://download.geonames.org/export/dump/TW.zip", z, 500_000):
-            with zipfile.ZipFile(z) as zf:
-                zf.extract("TW.txt", GEO)
-            z.unlink(missing_ok=True)
-        else:
-            ok = False
-    (GEO / "places.cache.pkl").unlink(missing_ok=True)
-
-    print("[4/4] 地圖元件 Leaflet")
-    base = "https://unpkg.com/leaflet@1.9.4/dist/"
-    ok &= fetch(base + "leaflet.js", VENDOR / "leaflet" / "leaflet.js", 50_000)
-    ok &= fetch(base + "leaflet.css", VENDOR / "leaflet" / "leaflet.css", 5_000)
-
-    print("完成" if ok else "部分資源下載失敗，請檢查網路後再執行一次")
-    return 0 if ok else 1
+    a = argparse.ArgumentParser()
+    a.add_argument("--skip", default="", help="不要準備的項目，用逗號分開")
+    a.add_argument("--file", action="append", default=[], help="自己下載好的檔案，可以給很多次")
+    o = a.parse_args()
+    skip, own = set(filter(None, o.skip.split(","))), [Path(p) for p in o.file]
+    failed = []
+    for n, it in enumerate(ITEMS, 1):
+        print(f"[{n}/{len(ITEMS)}] {it['name']}", flush=True)
+        for f in it["files"]:
+            label = Path(f["dest"]).name
+            if ready(f):
+                print(f"已經有了：{label}")
+                continue
+            mine = next((p for p in own if p.name.lower() in names(f) and p.is_file()), None)
+            if mine is None and it["id"] in skip:
+                print(f"略過：{label}")
+                continue
+            part = ROOT / "data" / (f["url"].rsplit("/", 1)[-1] + ".part")
+            try:
+                if mine:
+                    print(f"使用你選的檔案：{mine.name}")
+                    place(f, mine)
+                else:
+                    part.parent.mkdir(parents=True, exist_ok=True)
+                    print(f"下載 {f['url']}", flush=True)
+                    fetch(f["url"], part)
+                    try:
+                        place(f, part)
+                    finally:
+                        part.unlink(missing_ok=True)
+                print(f"完成：{label}")
+            except Exception as e:  # noqa: BLE001
+                print(f"失敗：{label}：{e}", flush=True)
+                failed.append(it["name"])
+    (ROOT / "data" / "geo" / "places.cache.pkl").unlink(missing_ok=True)
+    if failed:
+        print("沒有準備好：" + "、".join(dict.fromkeys(failed)))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

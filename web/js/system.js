@@ -83,7 +83,14 @@ export function portRow(r) {
 export function publishCard(p0) {
   if (!p0.available) return null;
   const card = h('div', { class: 'card' });
-  const save = async (body) => { try { draw(await post('/api/publish/settings', body)); return true; } catch (e) { toast(e.message, 'err'); return false; } };
+  const save = async (body) => {
+    try { draw(await post('/api/publish/settings', body)); return true; } catch (e) {
+      if (e.status === 409 && !body.allow_public) {
+        return await confirmDialog('這個倉庫是公開的', '任何人都能看到程式碼、下載安裝檔，但改不到你的倉庫。\n照片、人名、資料庫和設定不會上傳。', { ok: '使用公開倉庫', cls: 'orange' }) ? save({ ...body, allow_public: true }) : false;
+      }
+      toast(e.message, 'err'); return false;
+    }
+  };
   async function run() {
     try {
       await post('/api/publish/run');
@@ -99,11 +106,12 @@ export function publishCard(p0) {
     const url = h('input', { class: 'input', value: p.url || '', placeholder: 'https://github.com/帳號/倉庫名稱', spellcheck: 'false', autocapitalize: 'off' });
     card.replaceChildren(
       h('h2', {}, '程式碼備份與安裝檔'),
-      h('p', { class: 'sub', style: { marginTop: 0 } }, '程式有變動時，會自動重做安裝檔並上傳到你的 GitHub 私人倉庫。只上傳程式碼，照片、人名、資料庫和設定都留在這台電腦。'),
-      h('div', { class: 'setrow' }, h('div', { class: 'grow' }, h('b', {}, '安裝檔'), h('p', {}, p.installer ? `${p.installer.version} 版・${fmtBytes(p.installer_size)}・${when(p.installer.built)} 製作。拿到新電腦執行就能安裝。` : '還沒有製作。')),
+      h('p', { class: 'sub', style: { marginTop: 0 } }, '程式有變動時，會自動重做安裝檔並上傳到你的 GitHub 倉庫。只上傳程式碼，照片、人名、資料庫和設定都留在這台電腦。'),
+      h('div', { class: 'setrow' }, h('div', { class: 'grow' }, h('b', {}, '安裝檔'), h('p', {}, p.installer ? `${p.installer.version} 版・${fmtBytes(p.installer_size)}・${when(p.installer.built)} 製作。給別人執行就能安裝，會自動從 GitHub 抓最新版。` : '還沒有製作。')),
         p.installer ? h('a', { class: 'btn', href: '/api/installer', html: `${icon('download')}下載` }) : null),
-      h('div', { style: { borderTop: '1px solid var(--line)', padding: '12px 0' } }, h('b', {}, 'GitHub 私人倉庫'),
+      h('div', { style: { borderTop: '1px solid var(--line)', padding: '12px 0' } }, h('b', {}, 'GitHub 倉庫'), p.public ? h('span', { class: 'badge', style: { marginLeft: '8px' } }, '公開') : null,
         h('div', { class: 'row', style: { marginTop: '6px' } }, h('div', { class: 'grow', style: { minWidth: '220px' } }, url),
+          p.url && p.public ? h('button', { class: 'btn', onclick: async () => { try { await navigator.clipboard.writeText(p.url.replace(/\.git$/, '')); toast('已複製，傳給對方就能下載安裝檔', 'ok'); } catch { toast(p.url.replace(/\.git$/, '')); } } }, '複製連結') : null,
           h('button', { class: 'btn', onclick: async () => { if (await save({ url: url.value })) toast(url.value.trim() ? '已設定，按「立即上傳」開始' : '已取消', 'ok'); } }, '儲存'))),
       p.url ? h('div', { class: 'setrow' }, h('div', { class: 'grow' }, h('b', {}, '自動上傳'), h('p', {}, '每小時檢查一次，有變動才上傳。')),
         h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: p.auto, onchange: (e) => save({ auto: e.target.checked }) }), h('i'))) : null,
