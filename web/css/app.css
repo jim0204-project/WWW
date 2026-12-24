@@ -178,13 +178,14 @@ svg.ic { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor
 .suggest { background: var(--orange-soft); border: 1px solid #FFD9B3; border-radius: var(--radius); padding: 12px 14px; margin-bottom: 14px; }
 .suggest h3 { font-size: 14.5px; margin-bottom: 8px; color: #A9500A; }
 .suggest .list { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 4px; }
-.sg { flex: none; width: 96px; text-align: center; font-size: 12px; color: var(--ink-2); }
+.sg { flex: none; width: 108px; text-align: center; font-size: 12px; color: var(--ink-2); }
 .sg img { width: 72px; height: 72px; border-radius: 50%; object-fit: cover; display: block; margin: 0 auto 4px; border: 2px solid #fff; cursor: zoom-in; }
-.sg .yn { display: flex; gap: 4px; justify-content: center; margin-top: 4px; }
-.sg .yn button { height: 26px; padding: 0 9px; border-radius: 8px; border: 0; font-weight: 700; font-size: 12px; }
+.sg .yn { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 6px; }
+.sg .yn button { min-width: 0; height: 30px; padding: 0; border-radius: 9px; border: 0; font-weight: 700; font-size: 13px; white-space: nowrap; }
 .sg .yn .y { background: var(--orange); color: #fff; }
 .sg .yn .n { background: #fff; color: var(--ink-2); }
-.sg .who { display: block; width: 84px; height: 26px; margin: 4px auto 0; padding: 0; border-radius: 8px; border: 1px solid #FFD9B3; background: #fff; color: #A9500A; font-weight: 700; font-size: 12px; }
+.sg .who { display: block; width: 100%; height: 30px; margin: 6px 0 0; padding: 0; border-radius: 9px; border: 1px solid #FFD9B3; background: #fff; color: #A9500A; font-weight: 700; font-size: 13px; }
+@media (max-width: 760px) { .sg { width: 124px; } .sg .yn button, .sg .who { height: 40px; font-size: 14px; } }
 .askface { width: 104px; height: 104px; border-radius: 50%; object-fit: cover; display: block; margin: 0 auto 12px; border: 3px solid var(--orange); }
 .newname { display: block; width: 100%; margin-bottom: 12px; }
 .newname[hidden] { display: none; }
