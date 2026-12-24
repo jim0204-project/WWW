@@ -1,4 +1,4 @@
-"""製作安裝檔 dist\\時地人安裝檔.exe。
+"""製作安裝檔 時地人安裝檔.exe（放在專案資料夾最上層，方便找）。
 
 用 Windows 內建的 .NET Framework 編譯器（csc.exe），不必另外安裝工具。
 程式碼有變動時 www/publish.py 會自動呼叫；也可手動執行：
@@ -18,9 +18,8 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DIST = ROOT / "dist"
-EXE = DIST / "時地人安裝檔.exe"
-INFO = DIST / "安裝檔資訊.json"
+EXE = ROOT / "時地人安裝檔.exe"
+INFO = ROOT / "installer" / "build.json"          # 上次製作的版本；不列入內容比對
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
 TOP = ("app.pyw", "start.bat", "requirements.txt", "README.md")
 DIRS = ("www", "web", "tools", "assets")
@@ -39,7 +38,7 @@ def version() -> str:
 
 def source_hash() -> str:
     h = hashlib.sha256()
-    for p in files() + sorted((ROOT / "installer").glob("*")):
+    for p in files() + sorted(p for p in (ROOT / "installer").glob("*") if p != INFO):
         h.update(p.relative_to(ROOT).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()[:16]
 
@@ -50,7 +49,6 @@ def build() -> Path:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for p in files():
             z.write(p, p.relative_to(ROOT).as_posix())
-    DIST.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as t:
         t = Path(t)
         (t / "payload.zip").write_bytes(buf.getvalue())

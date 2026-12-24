@@ -21,8 +21,8 @@ from .config import DEV, NO_WINDOW, ROOT, cfg
 
 log = logging.getLogger("www.publish")
 
-EXE = ROOT / "dist" / "時地人安裝檔.exe"
-BUILD_INFO = ROOT / "dist" / "安裝檔資訊.json"
+EXE = ROOT / "時地人安裝檔.exe"
+BUILD_INFO = ROOT / "installer" / "build.json"
 URL = re.compile(r"^(?:https://)?(?:www\.)?github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
 MAX_FILE = 20 * 1024 * 1024
 
