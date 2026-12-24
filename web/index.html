@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>時地人 WWW</title>
+<meta name="description" content="時地人 WWW — When, Where, Who 照片影片管理">
+<meta name="theme-color" content="#121C3F">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+<link rel="alternate icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="時地人">
+<link rel="stylesheet" href="/static/css/app.css">
+</head>
+<body data-section="when">
+<div id="app">
+  <aside class="side">
+    <a class="brand" href="#/when">
+      <img src="/static/icons/icon.svg" alt="" width="44" height="44">
+      <span><b>時地人</b><small>When · Where · Who</small></span>
+    </a>
+    <button class="lib-btn" id="lib-btn" type="button" aria-haspopup="dialog" hidden></button>
+    <nav class="side-nav" id="side-nav"></nav>
+    <div class="side-foot">
+      <div class="scan-card" id="scan-card"></div>
+    </div>
+  </aside>
+  <header class="topbar">
+    <img src="/static/icons/icon.svg" alt="" width="30" height="30">
+    <b id="topbar-title">時地人</b>
+    <span class="topbar-scan" id="topbar-scan"></span>
+    <button class="lib-btn sm" id="lib-btn-m" type="button" aria-haspopup="dialog" hidden></button>
+  </header>
+  <main id="view" tabindex="-1"></main>
+  <nav class="tabbar" id="tabbar"></nav>
+</div>
+<div id="overlay-root"></div>
+<div id="toast-root" aria-live="polite"></div>
+<noscript>請開啟 JavaScript 以使用時地人 WWW。</noscript>
+<script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

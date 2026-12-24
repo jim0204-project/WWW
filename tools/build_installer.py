@@ -1,0 +1,90 @@
+"""製作安裝檔 dist\\時地人安裝檔.exe。
+
+用 Windows 內建的 .NET Framework 編譯器（csc.exe），不必另外安裝工具。
+程式碼有變動時 www/publish.py 會自動呼叫；也可手動執行：
+  .venv\\Scripts\\python.exe -m tools.build_installer
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DIST = ROOT / "dist"
+EXE = DIST / "時地人安裝檔.exe"
+INFO = DIST / "安裝檔資訊.json"
+CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
+TOP = ("app.pyw", "start.bat", "requirements.txt", "README.md")
+DIRS = ("www", "web", "tools", "assets")
+
+
+def files() -> list[Path]:
+    out = [ROOT / n for n in TOP]
+    for d in DIRS:
+        out += [p for p in sorted((ROOT / d).rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
+    return out
+
+
+def version() -> str:
+    return re.search(r'__version__ = "([^"]+)"', (ROOT / "www" / "__init__.py").read_text(encoding="utf-8"))[1]
+
+
+def source_hash() -> str:
+    h = hashlib.sha256()
+    for p in files() + sorted((ROOT / "installer").glob("*")):
+        h.update(p.relative_to(ROOT).as_posix().encode() + b"\0" + p.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+def build() -> Path:
+    ver = version()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for p in files():
+            z.write(p, p.relative_to(ROOT).as_posix())
+    DIST.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as t:
+        t = Path(t)
+        (t / "payload.zip").write_bytes(buf.getvalue())
+        (t / "Version.cs").write_text(
+            "using System.Reflection;\n[assembly: AssemblyTitle(\"時地人 WWW 安裝程式\")]\n[assembly: AssemblyProduct(\"時地人 WWW\")]\n"
+            f"[assembly: AssemblyVersion(\"{ver}.0\")]\n[assembly: AssemblyFileVersion(\"{ver}.0\")]\n"
+            f"static class Build {{ public const string Version = \"{ver}\"; }}\n", encoding="utf-8-sig")
+        out = t / "setup.exe"
+        r = subprocess.run([
+            str(CSC), "/nologo", "/target:winexe", "/optimize+", "/codepage:65001", f"/out:{out}",
+            f"/win32icon:{ROOT / 'web' / 'icons' / 'app.ico'}", f"/win32manifest:{ROOT / 'installer' / 'app.manifest'}",
+            f"/resource:{t / 'payload.zip'},payload.zip", f"/resource:{ROOT / 'web' / 'icons' / 'icon-64.png'},icon.png",
+            "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll", "/r:System.IO.Compression.dll",
+            str(ROOT / "installer" / "Setup.cs"), str(t / "Version.cs")],
+            capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode or not out.exists():
+            raise RuntimeError("安裝檔編譯失敗：" + (r.stdout + r.stderr).decode("mbcs", "replace")[-600:])
+        part = EXE.with_suffix(".part")
+        part.write_bytes(out.read_bytes())
+        part.replace(EXE)
+    INFO.write_text(json.dumps({"version": ver, "source": source_hash(), "built": int(time.time())}, ensure_ascii=False), encoding="utf-8")
+    return EXE
+
+
+def build_if_changed() -> bool:
+    try:
+        if EXE.exists() and json.loads(INFO.read_text(encoding="utf-8"))["source"] == source_hash():
+            return False
+    except (OSError, ValueError, KeyError):
+        pass
+    build()
+    return True
+
+
+if __name__ == "__main__":
+    p = build()
+    print(f"{p}  {p.stat().st_size / 1048576:.1f} MB")

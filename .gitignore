@@ -1,0 +1,10 @@
+# 照片索引、人臉、模型、設定、記錄：只留在這台電腦
+data/
+.venv/
+__pycache__/
+*.pyc
+*.db
+*.db-*
+*.lnk
+*.log
+*.part
