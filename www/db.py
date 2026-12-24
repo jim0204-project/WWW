@@ -1,6 +1,7 @@
 """SQLite 資料庫：每個執行緒一條連線，WAL 模式。"""
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import weakref
@@ -180,14 +181,10 @@ def init() -> None:
             for t in ("media", "persons", "faces"):
                 c.execute("INSERT INTO sqlite_sequence(name, seq) SELECT ?, ? WHERE NOT EXISTS "
                           "(SELECT 1 FROM sqlite_sequence WHERE name=?)", (t, (lib - 1) * LIB_SPAN, t))
-        have = {r[1] for r in c.execute("PRAGMA table_info(media)")}         # 舊版資料庫補上新欄位
-        if "category" not in have:
-            c.execute("ALTER TABLE media ADD COLUMN category TEXT")
-        if "cat_manual" not in have:
-            c.execute("ALTER TABLE media ADD COLUMN cat_manual INTEGER NOT NULL DEFAULT 0")
-        if "guess" not in {r[1] for r in c.execute("PRAGMA table_info(faces)")}:
-            c.execute("ALTER TABLE faces ADD COLUMN guess INTEGER")          # 待確認：可能是哪一位
-        for tab, col, typ in (("media", "taken_orig", "TEXT"), ("faces", "quality", "REAL"), ("faces", "fake", "REAL"),
+        # 舊版資料庫補上新欄位
+        for tab, col, typ in (("media", "category", "TEXT"), ("media", "cat_manual", "INTEGER NOT NULL DEFAULT 0"),
+                              ("faces", "guess", "INTEGER"),                                    # 待確認：可能是哪一位
+                              ("media", "taken_orig", "TEXT"), ("faces", "quality", "REAL"), ("faces", "fake", "REAL"),
                               ("faces", "hint", "INTEGER"), ("faces", "hint_sim", "REAL"),      # 零散的臉可能是誰
                               ("face_reject", "soft", "INTEGER NOT NULL DEFAULT 0"),            # 1：原本就不在那個人底下
                               ("pair_model", "sure", "REAL"),                                   # 自動調整出來的把握標準
@@ -213,8 +210,23 @@ def q1(sql: str, params=()):
 
 
 def val(sql: str, params=(), default=None):
-    r = conn().execute(sql, params).fetchone()
+    r = q1(sql, params)
     return r[0] if r is not None else default
+
+
+def col(sql: str, params=()) -> list:
+    """只取第一欄。"""
+    return [r[0] for r in q(sql, params)]
+
+
+def count(what: str, params=()) -> int:
+    """count("media WHERE kind=0")"""
+    return val(f"SELECT COUNT(*) FROM {what}", params)
+
+
+def marks(items) -> str:
+    """IN (…) 用的問號。"""
+    return ",".join("?" * len(items))
 
 
 def execute(sql: str, params=()) -> sqlite3.Cursor:
@@ -230,6 +242,21 @@ def executemany(sql: str, seq) -> None:
         c = conn()
         c.executemany(sql, seq)
         c.commit()
+
+
+def relocate(mid: int, rel: str, *more: tuple) -> None:
+    """檔案換了位置或名字。more：要在同一次交易裡一起執行的 (SQL, 參數)。"""
+    with wlock:
+        c = conn()
+        c.execute("UPDATE media SET path=?, name=?, ext=? WHERE id=?", (rel, *names(rel), mid))
+        for sql, params in more:
+            c.execute(sql, params)
+        c.commit()
+
+
+def names(rel: str) -> tuple[str, str]:
+    """相對路徑 → (檔名, 小寫副檔名)"""
+    return os.path.basename(rel), os.path.splitext(rel)[1].lower()
 
 
 def kv_get(key: str, default=None):

@@ -1,35 +1,37 @@
 // 使用者（照片庫）：切換、新增、改名、移除；以及共用的資料夾選擇器
-import { h, icon, get, post, toast, modal, confirmDialog, promptDialog, switchLibrary } from './ui.js';
+import { h, icon, get, post, toast, attempt, modal, confirmDialog, promptDialog, switchLibrary } from './ui.js';
 
-export async function pickFolder(current, title = '選擇照片資料夾') {
+export function pickFolder(current, title = '選擇照片資料夾') {
   return new Promise((resolve) => {
     let cur = current || '';
     const pathEl = h('div', { class: 'url', style: { marginBottom: '10px' } });
     const list = h('div', { class: 'fslist' });
-    async function go(path) {
-      try {
-        const d = await get('/api/fs', { path });
-        cur = d.path;
-        pathEl.textContent = d.path || '選擇磁碟機';
-        list.replaceChildren();
-        if (d.path) list.append(h('button', { onclick: () => go(d.parent || ''), html: `${icon('back')}<span>上一層</span>` }));
-        for (const q of d.quick || []) list.append(h('button', { onclick: () => go(q.path), html: `${icon('folder')}<span><b>${q.name}</b>　<small class="sub">${q.path}</small></span>` }));
-        for (const x of d.dirs) list.append(h('button', { onclick: () => go(x.path) }, h('span', { html: icon('folder'), style: { display: 'flex' } }), x.name));
-        if (d.path && !d.dirs.length) list.append(h('div', { class: 'sub', style: { padding: '12px' } }, '（這裡沒有子資料夾）'));
-      } catch (e) { toast(e.message, 'err'); }
-    }
+    const go = (path) => attempt(async () => {
+      const d = await get('/api/fs', { path });
+      cur = d.path;
+      pathEl.textContent = d.path || '選擇磁碟機';
+      list.replaceChildren(
+        d.path ? h('button', { onclick: () => go(d.parent || ''), html: `${icon('back')}<span>上一層</span>` }) : null,
+        (d.quick || []).map((q) => h('button', { onclick: () => go(q.path), html: `${icon('folder')}<span><b>${q.name}</b>　<small class="sub">${q.path}</small></span>` })),
+        d.dirs.map((x) => h('button', { onclick: () => go(x.path) }, h('span', { html: icon('folder'), style: { display: 'flex' } }), x.name)),
+        d.path && !d.dirs.length ? h('div', { class: 'sub', style: { padding: '12px' } }, '（這裡沒有子資料夾）') : null);
+    });
     modal({
       title, body: h('div', {}, pathEl, list),
       actions: [{ label: '取消', value: null }, { label: '使用這個資料夾', cls: 'blue', onclick: () => (cur ? cur : (toast('請先進入一個資料夾', 'err'), false)) }],
       onClose: (v) => resolve(v || null),
     });
-    go(cur).catch(() => go(''));
+    go(cur);
   });
 }
+/** 「瀏覽…」按鈕：選好的資料夾填進輸入框，再呼叫 done */
+export const browseBtn = (input, title, done, attrs = {}) => h('button', { class: 'btn', ...attrs, html: `${icon('folder')}瀏覽…`, onclick: async () => {
+  const p = await pickFolder(input.value, title);
+  if (p) { input.value = p; done?.(p); }
+} });
 
-const initial = (name) => [...name][0] || '?';
 const COLORS = ['var(--blue)', 'var(--orange)', 'var(--green)', '#7C8CF8'];
-const badge = (libs, x) => h('span', { class: 'lib-ava', style: { background: COLORS[libs.indexOf(x) % COLORS.length] } }, initial(x.name));
+const badge = (libs, x) => h('span', { class: 'lib-ava', style: { background: COLORS[libs.indexOf(x) % COLORS.length] } }, [...x.name][0] || '?');
 
 export function drawLibButtons(st) {
   const cur = st.libraries.find((x) => x.id === st.library);
@@ -57,7 +59,7 @@ function openSwitcher(st) {
   });
 }
 
-export function addUser() {
+function addUser() {
   const name = h('input', { class: 'input', placeholder: '例如：太太', maxlength: 30, autocomplete: 'off' });
   const dir = h('input', { class: 'input', placeholder: '例如 D:\\太太手機備份', spellcheck: 'false' });
   modal({
@@ -66,12 +68,9 @@ export function addUser() {
       h('p', { class: 'sub', style: { marginTop: 0 } }, '每位使用者有自己的照片資料夾、時間軸、地圖與人物，互不混在一起。'),
       h('label', { class: 'fld' }, '名稱', name),
       h('label', { class: 'fld' }, '照片資料夾', dir),
-      h('button', { class: 'btn', style: { marginTop: '8px' }, html: `${icon('folder')}瀏覽…`, onclick: async () => { const p = await pickFolder(dir.value); if (p) dir.value = p; } })),
+      browseBtn(dir, undefined, null, { style: { marginTop: '8px' } })),
     actions: [{ label: '取消', value: null }, {
-      label: '新增並切換', cls: 'blue', onclick: async () => {
-        const r = await post('/api/libraries', { name: name.value, photo_dir: dir.value });
-        switchLibrary(r.id);
-      },
+      label: '新增並切換', cls: 'blue', onclick: async () => switchLibrary((await post('/api/libraries', { name: name.value, photo_dir: dir.value })).id),
     }],
   });
   setTimeout(() => name.focus(), 30);
@@ -80,15 +79,14 @@ export function addUser() {
 export function usersCard(st, refresh) {
   const rename = async (x) => {
     const n = await promptDialog('更改名稱', { value: x.name });
-    if (!n || n === x.name) return;
-    try { await post(`/api/libraries/${x.id}/rename`, { name: n }); toast('已更名', 'ok'); refresh(); } catch (e) { toast(e.message, 'err'); }
+    if (n && n !== x.name) attempt(async () => { await post(`/api/libraries/${x.id}/rename`, { name: n }); toast('已更名', 'ok'); refresh(); });
   };
   const remove = async (x) => {
     if (!await confirmDialog(`移除「${x.name}」？`, `會刪除「${x.name}」的索引、縮圖與已命名的人物，無法復原。\n資料夾裡的照片影片原檔完全不會動。`, { ok: '移除', cls: 'danger' })) return;
-    try {
+    attempt(async () => {
       await post(`/api/libraries/${x.id}/remove`);
       if (x.id === st.library) switchLibrary(0); else { toast('已移除', 'ok'); refresh(); }
-    } catch (e) { toast(e.message, 'err'); }
+    });
   };
   return h('div', { class: 'card' },
     h('h2', {}, '使用者'),

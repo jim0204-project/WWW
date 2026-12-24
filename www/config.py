@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 APP_NAME = "時地人 WWW"
@@ -55,7 +55,6 @@ WEB_IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".gif", ".webp", ".bm
 WEB_VIDEO_EXT = {".mp4", ".m4v", ".mov", ".webm"}
 
 SKIP_DIRS = {"$recycle.bin", "system volume information", ".www_tmp", "@eadir", ".thumbnails"}
-TMP_DIR_NAME = ".www_tmp"
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -113,10 +112,8 @@ class Config:
 
     def load(self) -> None:
         with self._lock:
-            try:
+            with suppress(OSError, ValueError):
                 self._data.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig")))
-            except (OSError, ValueError):
-                pass
             if not self._data.get("libraries"):          # 舊版只有一個資料夾 → 轉成第 1 位使用者
                 self._data["libraries"] = [{"id": 1, "name": "我的照片", "photo_dir": self._data.get("photo_dir") or ""}]
             self._data.pop("photo_dir", None)
@@ -158,10 +155,8 @@ class Config:
             tmp.write_text(json.dumps(self._data, ensure_ascii=False, indent=2), encoding="utf-8")
             tmp.replace(CONFIG_PATH)
         if self.on_change:
-            try:
+            with suppress(Exception):
                 self.on_change()
-            except Exception:  # noqa: BLE001
-                pass
 
     def get(self, key: str):
         with self._lock:
@@ -189,34 +184,23 @@ def ensure_dirs() -> None:
             shutil.copyfile(p, MODELS / p.name)
 
 
-def _find_tool(name: str) -> str | None:
-    p = shutil.which(name)
-    if p:
+def _find_tool(name: str, *folders: str) -> str | None:
+    """先找 PATH，再找常見的安裝位置（可以用萬用字元）。"""
+    if p := shutil.which(name):
         return p
-    local = os.environ.get("LOCALAPPDATA", "")
-    patterns = [
-        os.path.join(local, "Microsoft", "WinGet", "Links", name + ".exe"),
-        os.path.join(local, "Microsoft", "WinGet", "Packages", "Gyan.FFmpeg*", "*", "bin", name + ".exe"),
-        os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "ffmpeg", "bin", name + ".exe"),
-        r"C:\ffmpeg\bin\%s.exe" % name,
-    ]
-    for pat in patterns:
-        hits = sorted(glob.glob(pat))
-        if hits:
-            return hits[-1]
-    return None
+    return next((hits[-1] for d in folders if (hits := sorted(glob.glob(os.path.join(d, name + ".exe"))))), None)
 
 
-FFMPEG = _find_tool("ffmpeg")
-FFPROBE = _find_tool("ffprobe")
+_WINGET = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet")
+_PROGRAMS = os.environ.get("ProgramFiles", r"C:\Program Files")
+_FFMPEG_DIRS = (os.path.join(_WINGET, "Links"), os.path.join(_WINGET, "Packages", "Gyan.FFmpeg*", "*", "bin"),
+                os.path.join(_PROGRAMS, "ffmpeg", "bin"), r"C:\ffmpeg\bin")
+FFMPEG = _find_tool("ffmpeg", *_FFMPEG_DIRS)
+FFPROBE = _find_tool("ffprobe", *_FFMPEG_DIRS)
 
 
 def find_tailscale() -> str | None:
-    p = shutil.which("tailscale")
-    if p:
-        return p
-    cand = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")
-    return cand if os.path.exists(cand) else None
+    return _find_tool("tailscale", os.path.join(_PROGRAMS, "Tailscale"))
 
 
 def run(cmd: list[str], timeout: float = 60, **kw) -> subprocess.CompletedProcess:

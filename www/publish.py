@@ -116,7 +116,8 @@ def set_remote(url: str, allow_public: bool = False) -> None:
 
 def _private_words() -> list[str]:
     from . import remote
-    words = [str(Path.home()), str(Path.home()).replace("\\", "/"), str(Path.home()).replace("\\", "\\\\")]
+    home = str(Path.home())
+    words = [home, home.replace("\\", "/"), home.replace("\\", "\\\\")]
     dns = remote.tailscale_status().get("dns")
     if dns:
         words.append(dns)

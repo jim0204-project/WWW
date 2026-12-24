@@ -1,8 +1,9 @@
 // 虛擬捲動相片格（依「年月 → 日」分組）＋ 時間 / 地點 / 人物篩選列
-import { h, icon, get, fmtDay, fmtDur, fmtBytes, num, modal, isMobile, on, emit, placeName, toast } from './ui.js';
+import { h, icon, get, fmtDay, fmtDur, fmtBytes, num, modal, isMobile, on, emit, placeName, toast, emptyBox, segmented, personCard } from './ui.js';
 
 const PAGE = 240;
 const GAP = 4;
+const splitMonth = (ym) => ym.split('-').map(Number);       // '2026-12' → [2026, 12]
 const HEAD_H = 36;
 const MONTH_H = 54;
 const DAY_PAD = 12;
@@ -64,7 +65,7 @@ export class MediaGrid {
       if (t && this.selected) {
         e.preventDefault();
         const it = this.pages.get(Math.floor(t.dataset.i / PAGE))?.[t.dataset.i % PAGE];
-        if (it) { this.sizes?.set(it[0], it[7]); this.selected.has(it[0]) ? this.selected.delete(it[0]) : this.selected.add(it[0]); this.paintSelection(); this.onSelect?.(); }
+        if (it) this.pick([it], !this.selected.has(it[0]));
         return;
       }
       const day = e.target.closest('.dayall');
@@ -88,6 +89,10 @@ export class MediaGrid {
     this.grid.classList.toggle('selecting', !!set);
     this.paintSelection();
   }
+  pick(items, on) {
+    for (const it of items) { this.sizes?.set(it[0], it[7]); on ? this.selected.add(it[0]) : this.selected.delete(it[0]); }
+    this.paintSelection(); this.onSelect?.();
+  }
   paintSelection() {
     for (const t of this.grid.querySelectorAll('.tile')) t.classList.toggle('sel', !!this.selected?.has(Number(t.dataset.id)));
   }
@@ -101,9 +106,7 @@ export class MediaGrid {
     }
     if (this.selected !== set || gen !== this.gen) return;
     if (items.length !== n) { toast('照片還沒載入完成，請再按一次', 'err'); return; }
-    const full = items.every((it) => set.has(it[0]));
-    for (const it of items) { this.sizes?.set(it[0], it[7]); full ? set.delete(it[0]) : set.add(it[0]); }
-    this.paintSelection(); this.onSelect?.();
+    this.pick(items, !items.every((it) => set.has(it[0])));
   }
 
   params() { return filterParams(this.fixed, this.filters); }
@@ -130,8 +133,7 @@ export class MediaGrid {
     this.pages.set(0, first.items);
     this.onCount && this.onCount(this.total);
     this.relayout(true);
-    if (!keepScroll) this.scroller.scrollTop = Math.min(this.scroller.scrollTop, this.gridTop());
-    else this.scroller.scrollTop = top;
+    this.scroller.scrollTop = keepScroll ? top : Math.min(this.scroller.scrollTop, this.gridTop());
     this.render();
   }
 
@@ -188,7 +190,7 @@ export class MediaGrid {
     this.grid.querySelector('.empty')?.remove();
     if (!this.total) {
       this.grid.style.height = 'auto';
-      this.grid.append(h('div', { class: 'empty', html: `${icon('image')}<h3>${this.empty?.title || '沒有符合的照片或影片'}</h3><div>${this.empty?.text || '試著調整上方的篩選條件'}</div>` }));
+      this.grid.append(emptyBox('image', this.empty?.title || '沒有符合的照片或影片', this.empty?.text || '試著調整上方的篩選條件'));
     }
     this.buildRail();
     if (anchor != null) {
@@ -213,15 +215,12 @@ export class MediaGrid {
     const top = this.scroller.scrollTop - this.gridTop();
     const vh = this.scroller.clientHeight;
     const from = top - 700, to = top + vh + 1000;
-    const want = new Set();
-    const need = new Set();
+    const want = new Set(), need = new Set();
     for (let i = this.findRow(from); i < this.rows.length && this.rows[i].y <= to; i++) {
       want.add(i);
       const r = this.rows[i];
       if (r.t === 'r') {
-        const p0 = Math.floor(r.start / PAGE), p1 = Math.floor((r.start + r.n - 1) / PAGE);
-        if (!Array.isArray(this.pages.get(p0))) need.add(p0);
-        if (!Array.isArray(this.pages.get(p1))) need.add(p1);
+        for (const p of [r.start, r.start + r.n - 1].map((x) => Math.floor(x / PAGE))) if (!Array.isArray(this.pages.get(p))) need.add(p);
       }
       if (!this.live.has(i)) this.mount(i);
     }
@@ -237,7 +236,7 @@ export class MediaGrid {
     const r = this.rows[i];
     let el;
     if (r.t === 'm') {
-      const [y, m] = r.m.ym.split('-').map(Number);
+      const [y, m] = splitMonth(r.m.ym);
       el = h('div', { class: 'vmonth', style: { top: `${r.y}px`, height: `${r.h}px` } },
         h('b', {}, `${y}年${m}月`), h('i'), h('span', {}, `${num(r.m.count)} 個`));
     } else if (r.t === 'h') {
@@ -278,7 +277,7 @@ export class MediaGrid {
       for (const [i, el] of this.live) {            // 補上已顯示列裡的縮圖
         const r = this.rows[i];
         if (r.t !== 'r' || r.start + r.n <= p * PAGE || r.start >= (p + 1) * PAGE) continue;
-        el.replaceChildren(...Array.from({ length: r.n }, (_, k) => this.tileEl(r.start + k)));
+        el.replaceChildren(Array.from({ length: r.n }, (_, k) => this.tileEl(r.start + k)));
       }
       return d.items;
     }).catch(() => { this.pages.delete(p); return []; });
@@ -298,7 +297,7 @@ export class MediaGrid {
     this.rail.replaceChildren();
     let year = null;
     for (const m of this.months) {
-      const [y, mo] = m.ym.split('-').map(Number);
+      const [y, mo] = splitMonth(m.ym);
       if (y !== year) { year = y; this.rail.append(h('div', { class: 'yr', onclick: () => this.jump(m) }, `${y}`)); }
       m.btn = h('button', { class: 'mo', title: `${num(m.count)} 個`, onclick: () => this.jump(m) }, `${mo}月`);
       this.rail.append(m.btn);
@@ -317,7 +316,7 @@ export class MediaGrid {
       cur.btn?.classList.add('on');
       this._cur = cur;
       if (!isMobile()) cur.btn?.scrollIntoView({ block: 'nearest' });
-      const [y, mo] = cur.ym.split('-').map(Number);
+      const [y, mo] = splitMonth(cur.ym);
       if (this.fab) this.fab.innerHTML = `${icon('calendar')}${y}年${mo}月`;
     }
   }
@@ -328,7 +327,7 @@ export class MediaGrid {
     const body = h('div');
     let year = null, wrap = null;
     for (const m of this.months) {
-      const [y, mo] = m.ym.split('-').map(Number);
+      const [y, mo] = splitMonth(m.ym);
       if (y !== year) {
         year = y;
         body.append(h('div', { class: 'sec-title' }, `${y}年`, h('i')));
@@ -348,8 +347,7 @@ export function filterBar({ filters, onChange, hide = [], fixed = {} }) {
 
   function draw() {
     el.replaceChildren();
-    const seg = h('div', { class: 'seg' }, [['', '全部'], ['image', '照片'], ['video', '影片']].map(([v, t]) =>
-      h('button', { class: (filters.kind || '') === v ? 'on' : '', onclick: () => set({ kind: v }) }, t)));
+    const seg = segmented([['', '全部'], ['image', '照片'], ['video', '影片']], filters.kind || '', (kind) => set({ kind }));
     el.append(h('button', { class: 'pill viewbtn', title: '顯示方式', 'aria-label': '顯示方式：大圖、中圖、小圖或列表', html: icon(viewMode === 'list' ? 'list' : 'grid'), onclick: () => pickView(draw) }), seg);
     const pill = (key, color, ic, label, active, open, clear) => {
       if (hide.includes(key)) return;
@@ -374,6 +372,7 @@ async function pickDate(filters, fixed, set) {
   const data = await get('/api/days', base);
   const years = new Map();
   for (const [d, n] of data.days) years.set(d.slice(0, 4), (years.get(d.slice(0, 4)) || 0) + n);
+  const clear = () => set({ from: '', to: '', _date: '' });
   const from = h('input', { class: 'input', type: 'date', value: filters.from || '' });
   const to = h('input', { class: 'input', type: 'date', value: filters.to || '' });
   const body = h('div', {},
@@ -386,9 +385,9 @@ async function pickDate(filters, fixed, set) {
     h('div', { class: 'row' }, h('div', { class: 'grow' }, from), '到', h('div', { class: 'grow' }, to)));
   const dlg = modal({
     title: '依時間篩選', body, actions: [
-      { label: '清除', onclick: () => { set({ from: '', to: '', _date: '' }); } },
+      { label: '清除', onclick: clear },
       { label: '套用', cls: 'blue', onclick: () => {
-        if (!from.value && !to.value) { set({ from: '', to: '', _date: '' }); return; }
+        if (!from.value && !to.value) { clear(); return; }
         const label = from.value && to.value ? `${from.value} ~ ${to.value}` : from.value ? `${from.value} 之後` : `${to.value} 之前`;
         set({ from: from.value, to: to.value, _date: label.replaceAll('-', '/') });
       } }],
@@ -405,23 +404,15 @@ async function pickPersons(filters, set) {
   const search = h('input', { class: 'input', placeholder: '搜尋名字', type: 'search' });
   const drawGrid = () => {
     const q = search.value.trim().toLowerCase();
-    grid.replaceChildren(...list.filter((p) => !q || p.name.toLowerCase().includes(q)).map((p) => {
-      const card = h('div', { class: `person ${p.name ? 'named' : ''} ${sel.has(p.id) ? 'picked' : ''}`, 'aria-pressed': sel.has(p.id) ? 'true' : 'false',
-        onclick: () => { sel.has(p.id) ? sel.delete(p.id) : sel.add(p.id); drawGrid(); } },
-        h('img', { class: 'avatar', src: `/face/${p.cover}`, loading: 'lazy', alt: '' }),
-        p.name ? h('b', {}, p.name) : h('span', { class: 'unnamed' }, '未命名'),
-        h('small', {}, `${num(p.count)} 張`));
-      return card;
-    }));
+    grid.replaceChildren(list.filter((p) => !q || p.name.toLowerCase().includes(q)).map((p) =>
+      personCard(p, () => { sel.has(p.id) ? sel.delete(p.id) : sel.add(p.id); drawGrid(); }, undefined, { class: sel.has(p.id) ? 'picked' : '', 'aria-pressed': String(sel.has(p.id)) })));
     const on = list.filter((p) => sel.has(p.id));
-    picked.replaceChildren(...(on.length ? [h('span', {}, `已選 ${on.length} 位`), ...on.map((p) => h('button', { class: 'pickchip', title: '取消選取', onclick: () => { sel.delete(p.id); drawGrid(); } }, p.name || '未命名', ' ✕'))] : [h('span', { class: 'sub' }, '點人物頭像來選取，可以選多位')]));
+    picked.replaceChildren(on.length ? [h('span', {}, `已選 ${on.length} 位`), on.map((p) => h('button', { class: 'pickchip', title: '取消選取', onclick: () => { sel.delete(p.id); drawGrid(); } }, p.name || '未命名', ' ✕'))] : h('span', { class: 'sub' }, '點人物頭像來選取，可以選多位'));
     if (!grid.children.length) grid.append(h('div', { class: 'sub' }, '還沒有辨識出人物，請等人臉辨識完成。'));
   };
   search.addEventListener('input', drawGrid);
-  const modeSeg = h('div', { class: 'seg' });
-  const drawMode = () => modeSeg.replaceChildren(...[['all', '同時出現'], ['any', '任一位']].map(([v, t]) =>
-    h('button', { class: mode === v ? 'on' : '', onclick: () => { mode = v; drawMode(); } }, t)));
-  drawMode(); drawGrid();
+  const modeSeg = segmented([['all', '同時出現'], ['any', '任一位']], mode, (v) => { mode = v; });
+  drawGrid();
   modal({
     title: '依人物篩選', wide: true,
     body: h('div', {}, h('div', { class: 'row', style: { marginBottom: '12px' } }, h('div', { class: 'grow' }, search), modeSeg), picked, grid),
@@ -435,7 +426,7 @@ async function pickPersons(filters, set) {
   });
 }
 
-export function groupPlaces(places) {
+function groupPlaces(places) {
   const countries = new Map();
   for (const p of places) {
     if (!countries.has(p.cc)) countries.set(p.cc, { cc: p.cc, name: p.country, count: 0, regions: new Map() });
@@ -457,19 +448,20 @@ export function placeListEl(places, { onCountry, onRegion, onPlace, active = {} 
         h('button', { class: `placechip ${(active.place || []).includes(p.id) ? 'on' : ''}`, onclick: () => onPlace(p, c, r) }, p.city || r.name || c.name, h('small', {}, num(p.count))))));
     }
   }
-  if (!places.length) el.append(h('div', { class: 'empty', html: `${icon('pin')}<h3>還沒有含 GPS 資訊的照片</h3><div>手機拍照時開啟定位，照片就會出現在這裡</div>` }));
+  if (!places.length) el.append(emptyBox('pin', '還沒有含 GPS 資訊的照片', '手機拍照時開啟定位，照片就會出現在這裡'));
   return el;
 }
 
 async function pickPlace(filters, fixed, set) {
   const data = await get('/api/places', filterParams(fixed, { ...filters, cc: '', region: '', place: [] }));
+  const choose = (patch) => { dlg.close(); set({ cc: '', region: '', place: [], ...patch }); };
   const dlg = modal({
     title: '依地點篩選', wide: true,
     body: placeListEl(data.places, {
       active: filters,
-      onCountry: (c) => { dlg.close(); set({ cc: c.cc, region: '', place: [], _place: c.name }); },
-      onRegion: (c, r) => { dlg.close(); set({ cc: c.cc, region: r.name, place: [], _place: `${c.name} ${r.name}` }); },
-      onPlace: (p) => { dlg.close(); set({ cc: '', region: '', place: [p.id], _place: placeName(p) }); },
+      onCountry: (c) => choose({ cc: c.cc, _place: c.name }),
+      onRegion: (c, r) => choose({ cc: c.cc, region: r.name, _place: `${c.name} ${r.name}` }),
+      onPlace: (p) => choose({ place: [p.id], _place: placeName(p) }),
     }),
     actions: [{ label: '清除', onclick: () => set({ cc: '', region: '', place: [], _place: '' }) }],
   });

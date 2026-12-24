@@ -18,6 +18,7 @@ import time
 import numpy as np
 
 from . import db, facecheck
+from .vec import unit, units
 
 log = logging.getLogger("www.learn")
 
@@ -31,11 +32,6 @@ SAMPLE = 4000
 PLACE_SIM = 0.55         # 排除過的臉要這麼像另一個已命名的人，才會自動歸過去
 MAX_SHIFT = 0.25         # 一次自動學習最多搬動某人幾成的臉，超過視為異常而不套用
 _splits: dict[int, dict] = {}
-
-
-def _emb(rows) -> np.ndarray:
-    e = np.frombuffer(b"".join(r["emb"] for r in rows), np.float16).reshape(len(rows), -1).astype(np.float32)
-    return e / np.maximum(np.linalg.norm(e, axis=1, keepdims=True), 1e-6)
 
 
 def _ridge(x: np.ndarray, y: np.ndarray, w: np.ndarray, l2: float = 2e-3):
@@ -106,28 +102,27 @@ def backfill_rejects() -> None:
     rows = db.q("SELECT id, emb FROM faces WHERE locked=1 AND emb IS NOT NULL AND id NOT IN "
                 "(SELECT face_id FROM face_reject)")
     if rows:
-        ps = [r[0] for r in db.q("SELECT person_id FROM faces WHERE person_id IS NOT NULL GROUP BY person_id "
-                                 "HAVING COUNT(*) >= 10")]
+        ps = db.col("SELECT person_id FROM faces WHERE person_id IS NOT NULL GROUP BY person_id HAVING COUNT(*) >= 10")
         if ps:
-            cen = []
-            for p in ps:
-                m = _emb(db.q("SELECT emb FROM faces WHERE person_id=? AND emb IS NOT NULL", (p,))).mean(0)
-                cen.append(m / max(float(np.linalg.norm(m)), 1e-6))
-            s = _emb(rows) @ np.stack(cen).T
+            s = units(rows) @ np.stack([unit(units(db.q("SELECT emb FROM faces WHERE person_id=? AND emb IS NOT NULL", (p,))).mean(0))
+                                        for p in ps]).T
             db.executemany("INSERT OR IGNORE INTO face_reject(face_id, person_id) VALUES(?,?)",
                            [(r["id"], ps[int(k)]) for r, k, v in zip(rows, s.argmax(1), s.max(1)) if v >= 0.45])
     db.kv_set("reject_backfill", 1)
 
 
+def _pair(a: int, b: int) -> tuple[int, int]:
+    return min(a, b), max(a, b)
+
+
 def links() -> list[tuple[int, int]]:
     """容易搞混的人物對：拆分過的，或使用者把 3 張以上的臉從一人改到另一人的。"""
-    out = {(min(r[0], r[1]), max(r[0], r[1])) for r in db.q("SELECT a, b FROM person_link")}
-    for r in db.q("SELECT x.person_id p, f.person_id q, COUNT(*) n FROM face_reject x JOIN faces f ON f.id=x.face_id "
-                  "WHERE f.manual=1 AND f.person_id IS NOT NULL AND f.person_id != x.person_id "
-                  "GROUP BY p, q HAVING n >= 3"):
-        out.add((min(r["p"], r["q"]), max(r["p"], r["q"])))
-    alive = {r[0] for r in db.q("SELECT id FROM persons")}
-    return sorted(x for x in out if x[0] in alive and x[1] in alive)
+    out = {_pair(*r) for r in db.q("SELECT a, b FROM person_link")}
+    out |= {_pair(r["p"], r["q"]) for r in db.q(
+        "SELECT x.person_id p, f.person_id q, COUNT(*) n FROM face_reject x JOIN faces f ON f.id=x.face_id "
+        "WHERE f.manual=1 AND f.person_id IS NOT NULL AND f.person_id != x.person_id GROUP BY p, q HAVING n >= 3")}
+    alive = set(db.col("SELECT id FROM persons"))
+    return sorted(x for x in out if alive.issuperset(x))
 
 
 def linked(pid: int) -> list[int]:
@@ -145,7 +140,7 @@ def on_merge(src: int, dst: int) -> None:
     for r in c.execute("SELECT a, b FROM person_link WHERE a=? OR b=?", (src, src)).fetchall():
         o = r["b"] if r["a"] == src else r["a"]
         if o != dst:
-            c.execute("INSERT OR IGNORE INTO person_link(a, b) VALUES(?,?)", (min(o, dst), max(o, dst)))
+            c.execute("INSERT OR IGNORE INTO person_link(a, b) VALUES(?,?)", _pair(o, dst))
     c.execute("DELETE FROM person_link WHERE a=? OR b=? OR a=b", (src, src))
     c.execute("DELETE FROM pair_model WHERE a=? OR b=?", (src, src))
 
@@ -171,12 +166,12 @@ def relearn(rules=None) -> dict:
 def _auto_split() -> int:
     """使用者把 A 的臉改指定給 B，而 A 其實混了兩個人 → 自動把像 B 的都分過去（可用「復原拆分」還原）。"""
     done = 0
-    have = {(r[0], r[1]) for r in db.q("SELECT a, b FROM person_link")}
+    have = {tuple(r) for r in db.q("SELECT a, b FROM person_link")}
     for r in db.q("SELECT x.person_id p, f.person_id q FROM face_reject x JOIN faces f ON f.id=x.face_id AND f.manual=1 "
                   "JOIN persons a ON a.id=x.person_id JOIN persons b ON b.id=f.person_id "
                   "WHERE f.person_id != x.person_id AND a.name != '' AND b.name != '' GROUP BY p, q"):
         p, q = r["p"], r["q"]
-        if (min(p, q), max(p, q)) in have or db.kv_get(f"no_split:{p}:{q}") or not evidence(p)["mixed"]:
+        if _pair(p, q) in have or db.kv_get(f"no_split:{p}:{q}") or not evidence(p)["mixed"]:
             continue
         try:
             sp = split(p, q)
@@ -202,7 +197,7 @@ def _place_rejected() -> int:
     for r in db.q("SELECT face_id, person_id FROM face_reject"):
         rej.setdefault(r[0], set()).add(r[1])
     who = np.array([r["p"] for r in ref])
-    sims = _emb(rows) @ _emb(ref).T
+    sims = units(rows) @ units(ref).T
     upd = []
     for r, s in zip(rows, sims):
         s = np.where(np.isin(who, list(rej[r["id"]])), -1.0, s)
@@ -224,17 +219,16 @@ def _relearn_pair(p: int, q: int, rules=None) -> tuple[int, int]:
                 (p, q) * 3)
     if not rows:
         return 0, 0
-    x = _emb(rows)
-    rej = {(r[0], r[1]) for r in db.q("SELECT face_id, person_id FROM face_reject WHERE soft=0 AND person_id IN (?,?)", (p, q))}
+    x = units(rows)
+    rej = {tuple(r) for r in db.q("SELECT face_id, person_id FROM face_reject WHERE soft=0 AND person_id IN (?,?)", (p, q))}
     ids = [r["id"] for r in rows]
-    not_p = np.array([(i, p) in rej for i in ids])
-    not_q = np.array([(i, q) in rej for i in ids])
+    not_p, not_q = (np.array([(i, k) in rej for i in ids]) for k in (p, q))
     who = np.array([r["person_id"] or 0 for r in rows])
-    hand = np.array([bool(r["manual"]) for r in rows])
+    hand, ok = (np.array([bool(r[k]) for r in rows]) for k in ("manual", "ok"))
     cp, cq = who == p, who == q
     if cp.sum() < 5 or cq.sum() < 5:
         return 0, 0
-    cen_p, cen_q = (m / max(float(np.linalg.norm(m)), 1e-6) for m in (x[cp].mean(0), x[cq].mean(0)))
+    cen_p, cen_q = unit(x[cp].mean(0)), unit(x[cq].mean(0))
     # 只從一人被排除的臉 → 視為另一人的範例（要夠像，避免把第三者學進去）
     like_q = not_p & ~not_q & (who == 0) & (x @ cen_q >= 0.3)
     like_p = not_q & ~not_p & (who == 0) & (x @ cen_p >= 0.3)
@@ -242,7 +236,6 @@ def _relearn_pair(p: int, q: int, rules=None) -> tuple[int, int]:
     w = np.where(hand | like_p | like_q | (cp & not_q) | (cq & not_p), HAND_WEIGHT, 1.0)
     rng = np.random.default_rng(0)
     use = []
-    ok = np.array([bool(r["ok"]) for r in rows])
     # 使用者確認過的夠多 → 只向使用者學，不參考程式自己分的
     enough = all(int((ok & (w > 1) & (y == s)).sum()) >= TUNE_MIN for s in (1, -1))
     for s in (1, -1):
@@ -272,7 +265,7 @@ def _relearn_pair(p: int, q: int, rules=None) -> tuple[int, int]:
             if who_near in (p, q):
                 s[k] += (1 if who_near == p else -1) * 0.5 * min(max((sim - 0.55) / 0.15, 0.0), 1.0)
                 near[k] = sim >= 0.62
-    if rules:                                             # 很像使用者排除過的臉：只影響歸屬，不當教材
+        # 很像使用者排除過的臉：只影響歸屬，不當教材
         not_p |= np.array([p in rules.strong.get(i, ()) for i in ids])
         not_q |= np.array([q in rules.strong.get(i, ()) for i in ids])
     s = np.where(not_p, np.minimum(s, 0), np.where(not_q, np.maximum(s, 0), s))
@@ -373,11 +366,9 @@ def _one_each(rows, x: np.ndarray, s: np.ndarray, hand: np.ndarray, sure: np.nda
 # ---------------------------------------------------------------- 是否混了別人 / 拆分
 def evidence(pid: int) -> dict:
     """看看這個人物是不是混了別人：同一張照片出現兩次以上，或被排除過很多張。"""
-    photos = db.val("SELECT COUNT(DISTINCT media_id) FROM faces WHERE person_id=?", (pid,), 0)
-    dup = db.val("SELECT COUNT(*) FROM (SELECT media_id FROM faces WHERE person_id=? GROUP BY media_id "
-                 "HAVING COUNT(*) > 1)", (pid,), 0)
-    rej = db.val("SELECT COUNT(*) FROM face_reject x JOIN faces f ON f.id=x.face_id WHERE x.person_id=? AND x.soft=0 "
-                 "AND f.person_id IS NULL", (pid,), 0)
+    photos = db.val("SELECT COUNT(DISTINCT media_id) FROM faces WHERE person_id=?", (pid,))
+    dup = db.count("(SELECT media_id FROM faces WHERE person_id=? GROUP BY media_id HAVING COUNT(*) > 1)", (pid,))
+    rej = db.count("face_reject x JOIN faces f ON f.id=x.face_id WHERE x.person_id=? AND x.soft=0 AND f.person_id IS NULL", (pid,))
     return {"dup": dup, "rejected": rej, "mixed": bool((dup >= 10 and dup >= 0.05 * photos) or rej >= 10)}
 
 
@@ -391,7 +382,7 @@ def split(pid: int, other: int = 0) -> dict:
     mine = np.array([r["person_id"] == pid for r in rows])
     if mine.sum() < 10:
         raise ValueError("這個人物的臉太少，不需要拆分；直接把認錯的臉選起來移走就好")
-    x = _emb(rows)
+    x = units(rows)
     neg = ~mine
     by: dict[int, list[int]] = {}
     for i in np.nonzero(mine)[0]:
@@ -499,7 +490,7 @@ def apply_split(pid: int, token: int, keep: str, other: int, created: bool) -> d
     with db.wlock:
         c = db.conn()
         c.executemany("UPDATE faces SET person_id=?, guess=?, locked=0 WHERE id=?", upd)
-        c.execute("INSERT OR IGNORE INTO person_link(a, b) VALUES(?,?)", (min(pid, other), max(pid, other)))
+        c.execute("INSERT OR IGNORE INTO person_link(a, b) VALUES(?,?)", _pair(pid, other))
         c.execute("INSERT INTO kv(key, value) VALUES('split_undo', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                   (json.dumps({"person": pid, "other": other, "created": created, "faces": back}),))
         c.commit()
@@ -522,8 +513,8 @@ def undo_split() -> int:
         c = db.conn()
         c.executemany("UPDATE faces SET person_id=?, guess=?, locked=? WHERE id=? AND manual=0",
                       [(p, g, k, i) for i, p, g, k in u["faces"]])
-        c.execute("DELETE FROM person_link WHERE a=? AND b=?",
-                  (min(u["person"], u["other"]), max(u["person"], u["other"])))
+        for t in ("person_link", "pair_model"):
+            c.execute(f"DELETE FROM {t} WHERE a=? AND b=?", _pair(u["person"], u["other"]))
         c.execute("INSERT OR REPLACE INTO kv(key, value) VALUES(?, '1')", (f"no_split:{u['person']}:{u['other']}",))
         if u["created"]:
             # 拆分後才自動歸給新人物的臉，也一起放回原人物
@@ -531,8 +522,6 @@ def undo_split() -> int:
             c.execute("UPDATE faces SET guess=? WHERE guess=?", (u["person"], u["other"]))
             if not c.execute("SELECT 1 FROM faces WHERE person_id=? LIMIT 1", (u["other"],)).fetchone():
                 c.execute("DELETE FROM persons WHERE id=?", (u["other"],))
-        c.execute("DELETE FROM pair_model WHERE a=? AND b=?",
-                  (min(u["person"], u["other"]), max(u["person"], u["other"])))
         c.execute("DELETE FROM kv WHERE key='split_undo'")
         c.commit()
     return sum(1 for f in u["faces"] if f[1] != u["other"])

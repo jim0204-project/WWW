@@ -18,7 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import numpy as np  # noqa: E402
 
-from www import db, faces, follow, learn  # noqa: E402
+from www import db, faces, follow  # noqa: E402
+from www.vec import units  # noqa: E402
 from www.config import cfg  # noqa: E402
 
 MIN_IOU = 0.3
@@ -69,7 +70,7 @@ def doubtful(got: dict[int, str]) -> set[int]:
     """和其他標記明顯矛盾的（最像的 10 張裡至少 8 張是別人，而且很像）：可能是當初批次確認時混進去的。"""
     ids = list(got)
     rows = {r["id"]: r for r in db.q("SELECT id, emb FROM faces WHERE emb IS NOT NULL") if r["id"] in got}
-    x = learn._emb([rows[i] for i in ids])
+    x = units([rows[i] for i in ids])
     who = np.array([got[i] for i in ids])
     out = set()
     for s in range(0, len(ids), 1024):

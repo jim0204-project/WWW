@@ -16,6 +16,7 @@ from PIL import Image
 
 from . import db, imaging
 from .config import MODELS
+from .vec import unpack
 
 log = logging.getLogger("www.categories")
 
@@ -69,8 +70,7 @@ def has_status_bar(im: Image.Image) -> bool:
 
 
 def _has_tag(path: str, name: str) -> bool:
-    low = name.lower()
-    if "screenshot" in low or "螢幕擷取" in low or "螢幕快照" in low or "截圖" in low:
+    if any(w in name.lower() for w in ("screenshot", "螢幕擷取", "螢幕快照", "截圖")):
         return True
     try:
         with Image.open(path) as im:
@@ -156,13 +156,12 @@ classifier = Classifier()
 
 
 def pending() -> list[int]:
-    return [r[0] for r in db.q("SELECT m.id FROM media m WHERE m.kind=0 AND (m.processed & 1) AND NOT EXISTS"
-                               "(SELECT 1 FROM media_emb e WHERE e.media_id=m.id) ORDER BY m.taken_at DESC")]
+    return db.col("SELECT m.id FROM media m WHERE m.kind=0 AND (m.processed & 1) AND NOT EXISTS"
+                  "(SELECT 1 FROM media_emb e WHERE e.media_id=m.id) ORDER BY m.taken_at DESC")
 
 
 def classify_batch(root: str, ids: list[int]) -> None:
-    marks = ",".join("?" * len(ids))
-    rows = db.q(f"SELECT id, path, name, camera FROM media WHERE id IN ({marks})", ids)
+    rows = db.q(f"SELECT id, path, name, camera FROM media WHERE id IN ({db.marks(ids)})", ids)
     good, ims, flags, bad = [], [], [], []
     for r in rows:
         try:
@@ -201,15 +200,13 @@ def reapply_if_needed() -> None:
                 "WHERE e.emb IS NOT NULL AND m.cat_manual=0")
     for i in range(0, len(rows), 2000):
         part = rows[i:i + 2000]
-        emb = np.frombuffer(b"".join(r["emb"] for r in part), np.float16).reshape(len(part), -1)
-        cats = classifier.decide(emb, [r["flags"] for r in part], [bool(r["camera"]) for r in part])
+        cats = classifier.decide(unpack(part), [r["flags"] for r in part], [bool(r["camera"]) for r in part])
         db.executemany("UPDATE media SET category=? WHERE id=?", [(k, r["id"]) for k, r in zip(cats, part)])
     db.kv_set("cat_rules", RULES)
 
 
 def summary() -> dict:
-    images = db.val("SELECT COUNT(*) FROM media WHERE kind=0", default=0)
-    done = db.val("SELECT COUNT(*) FROM media_emb", default=0)
+    images = db.count("media WHERE kind=0")
     least = max(3, min(30, images // 1000))           # 張數太少的種類不自動建立分類
     out, small = [], 0
     for r in db.q("SELECT category k, COUNT(*) n, SUM(size) b FROM media WHERE category IS NOT NULL "
@@ -219,10 +216,9 @@ def summary() -> dict:
         if r["n"] < least and r["k"] not in PRIORITY:
             small += r["n"]
             continue
-        covers = [x[0] for x in db.q("SELECT id FROM media WHERE category=? ORDER BY taken_at DESC, id DESC LIMIT 4",
-                                     (r["k"],))]
+        covers = db.col("SELECT id FROM media WHERE category=? ORDER BY taken_at DESC, id DESC LIMIT 4", (r["k"],))
         out.append({"key": r["k"], "name": NAMES[r["k"]], "count": r["n"], "bytes": r["b"], "covers": covers})
-    return {"categories": out, "small": small, "least": least, "images": images, "done": done,
+    return {"categories": out, "small": small, "least": least, "images": images, "done": db.count("media_emb"),
             "available": classifier.available, "names": NAMES}
 
 

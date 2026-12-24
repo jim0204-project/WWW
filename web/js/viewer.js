@@ -1,6 +1,6 @@
 // 全螢幕檢視器：照片 / 影片、左右切換、縮放、資訊面板（時 · 人 · 地）、人臉命名
-import { h, icon, get, post, num, modal, fmtDateTime, fmtBytes, fmtDur, placeName, toast, confirmDialog, promptDialog,
-  isMobile, emit, loadLeaflet, TILE_URL, TILE_ATTR, askDate, learnToast } from './ui.js';
+import { h, icon, get, post, modal, fmtDateTime, fmtBytes, fmtDur, placeName, toast, attempt, confirmDialog,
+  isMobile, emit, loadLeaflet, TILE_URL, TILE_ATTR, askDate, learnToast, boxStyle, personCard } from './ui.js';
 
 export const staticSource = (items) => ({
   total: items.length, items,
@@ -24,7 +24,6 @@ export async function knownNames(force = false) {
   return personNames;
 }
 
-/** 讓使用者替一張臉命名；成功回傳 API 結果 */
 // 這張臉所在的整張照片（臉用框標出來），點一下用檢視器打開；看完回到原本的視窗
 function facePhoto(faceId, dlg) {
   const pic = h('div', { class: 'askphoto', role: 'button', tabindex: 0, 'aria-label': '打開整張照片', title: '打開整張照片' }, h('div', { class: 'spinner' }));
@@ -46,7 +45,7 @@ function facePhoto(faceId, dlg) {
     const img = h('img', { src: `/thumb/${id}`, alt: '', draggable: 'false' });
     if (w && hh) pic.style.aspectRatio = `${w} / ${hh}`;
     pic.style.setProperty('--r', w && hh ? w / hh : 1);
-    pic.replaceChildren(img, h('i', { style: { left: `${x * 100}%`, top: `${y * 100}%`, width: `${fw * 100}%`, height: `${fh * 100}%` } }));
+    pic.replaceChildren(img, h('i', { style: boxStyle(x, y, fw, fh) }));
     const big = new Image();                                 // 縮圖先出現，再換成清楚的
     big.onload = () => { img.src = big.src; };
     big.src = kind === 1 ? `/poster/${id}` : `/img/${id}?w=1280`;
@@ -54,7 +53,8 @@ function facePhoto(faceId, dlg) {
   return wrap;
 }
 
-// 選一個人物。faces：一次問好幾張臉，上方列出來核對。photo：連同整張照片一起顯示。allowNew：也可以輸入新名字，回傳 { name }（沒有 id）；face：上方顯示正在問的那張臉
+// 選一個人物。allowNew：也可以輸入新名字，回傳 { name }（沒有 id）。
+// face：上方顯示正在問的那張臉（photo：連同整張照片）；faces：一次問好幾張臉，上方列出來核對
 export async function pickPerson(title, excludeId, { allowNew = false, face = null, faces = null, photo = true, hint = '' } = {}) {
   const data = await get('/api/persons');
   const list = data.persons.filter((p) => p.id !== excludeId && p.cover);
@@ -62,13 +62,11 @@ export async function pickPerson(title, excludeId, { allowNew = false, face = nu
     const search = h('input', { class: 'input', placeholder: allowNew ? '搜尋，或輸入新名字' : '搜尋名字', type: 'search', enterkeyhint: 'done', autocomplete: 'off', style: { marginBottom: '12px' } });
     const grid = h('div', { class: 'people' });
     const add = h('button', { class: 'btn orange newname', hidden: true, onclick: () => dlg.close({ name: search.value.trim() }) });
-    const same = () => { const q = search.value.trim().toLowerCase(); return q ? data.persons.find((p) => (p.name || '').toLowerCase() === q) : null; };
+    const typed = () => search.value.trim().toLowerCase();
+    const same = () => (typed() ? data.persons.find((p) => (p.name || '').toLowerCase() === typed()) : null);
     const draw = () => {
-      const q = search.value.trim().toLowerCase();
-      grid.replaceChildren(...list.filter((p) => !q || p.name.toLowerCase().includes(q))
-        .map((p) => h('div', { class: `person ${p.name ? 'named' : ''}`, onclick: () => dlg.close(p) },
-          h('img', { class: 'avatar', src: `/face/${p.cover}`, loading: 'lazy', alt: '' }),
-          p.name ? h('b', {}, p.name) : h('span', { class: 'sub' }, '未命名'), h('small', {}, `${num(p.count)} 張`))));
+      const q = typed();
+      grid.replaceChildren(list.filter((p) => !q || p.name.toLowerCase().includes(q)).map((p) => personCard(p, () => dlg.close(p), h('span', { class: 'sub' }, '未命名'))));
       add.hidden = !allowNew || !q || !!same();
       add.textContent = `＋ 新增「${search.value.trim()}」`;
     };
@@ -78,12 +76,21 @@ export async function pickPerson(title, excludeId, { allowNew = false, face = nu
       const p = same();
       if (p && p.id !== excludeId) dlg.close(p); else if (!p && allowNew) dlg.close({ name: search.value.trim() });
     });
-    const head = faces ? h('div', { class: 'askfaces' }, faces.map((f) => h('img', { src: `/face/${f}`, alt: '' }))) : face && photo ? facePhoto(face, () => dlg) : face ? h('img', { class: 'askface', src: `/face/${face}`, alt: '' }) : null;
-    const dlg = modal({ title, wide: true, body: h('div', {}, head, hint ? h('p', { class: 'sub', style: { margin: '0 0 10px', textAlign: 'center' } }, hint) : null, search, add, grid), onClose: (v) => { window.removeEventListener('hashchange', leave); resolve(v || null); } });
+    let head = null;
+    if (faces) head = h('div', { class: 'askfaces' }, faces.map((f) => h('img', { src: `/face/${f}`, alt: '' })));
+    else if (face) head = photo ? facePhoto(face, () => dlg) : h('img', { class: 'askface', src: `/face/${face}`, alt: '' });
+    const dlg = modal({
+      title, wide: true,
+      body: h('div', {}, head, hint ? h('p', { class: 'sub', style: { margin: '0 0 10px', textAlign: 'center' } }, hint) : null, search, add, grid),
+      onClose: (v) => { window.removeEventListener('hashchange', leave); resolve(v || null); },
+    });
     const leave = () => dlg.close();                         // 從檢視器跳到別的頁面時，這個視窗也收起來
     window.addEventListener('hashchange', leave);
   });
 }
+
+/** pickPerson 選到的人 → 後端要的欄位（沒有 id 就是新名字） */
+export const personOf = (t) => (t.id ? { person_id: t.id } : { name: t.name });
 
 // 這張臉是誰：點選現有的人物，或輸入新名字
 export async function nameFaceDialog(faceId, current = '', { photo = true } = {}) {
@@ -106,11 +113,12 @@ export async function nameFaceDialog(faceId, current = '', { photo = true } = {}
 // opts.mark(face)：一開始就框出符合的臉；opts.check：從「這是誰？」打開來確認；opts.zoom：並放大到那張臉
 export function openViewer(source, index, opts = {}) {
   let cur = index, item = null, detail = null, token = 0, closed = false;
-  let showFaces = false, hires = false, mini = null;
-  let still = false;                           // 影片先停在找到臉的那個畫面
+  let showFaces = false, hires = false, still = false;       // still：影片先停在找到臉的那個畫面
   const isPic = () => !!item && (item[1] === 0 || still);
   let infoOpen = isMobile() ? false : localStorage.getItem('www.info') !== '0';
   const z = { s: 1, x: 0, y: 0 };
+  const zoomReset = () => Object.assign(z, { s: 1, x: 0, y: 0 });
+  const videoEl = () => h('video', { controls: true, playsinline: true, preload: 'metadata', poster: `/poster/${item[0]}` });
 
   const title = h('div', { class: 'title' });
   const btn = (ic, label, fn) => h('button', { class: 'vbtn', title: label, 'aria-label': label, onclick: fn, html: icon(ic) });
@@ -123,8 +131,8 @@ export function openViewer(source, index, opts = {}) {
   const prevBtn = h('button', { class: 'v-nav prev', 'aria-label': '上一個', onclick: () => go(-1), html: icon('left') });
   const nextBtn = h('button', { class: 'v-nav next', 'aria-label': '下一個', onclick: () => go(1), html: icon('right') });
   const playBtn = h('button', { class: 'btn orange v-play', hidden: true, onclick: () => {
-    still = false; playBtn.hidden = true; z.s = 1; z.x = 0; z.y = 0;
-    media.replaceChildren(h('video', { controls: true, playsinline: true, preload: 'metadata', poster: `/poster/${item[0]}` }));
+    still = false; playBtn.hidden = true; zoomReset();
+    media.replaceChildren(videoEl());
     fit(); drawFaces(); playVideo(token);
   } }, '播放影片');
   const stage = h('div', { class: 'v-stage' }, media, msg, playBtn, prevBtn, nextBtn);
@@ -146,7 +154,7 @@ export function openViewer(source, index, opts = {}) {
     media.querySelector('video')?.pause();
     root.remove();
     if (!fromPop) history.back();
-    opts.onClose && opts.onClose(cur);
+    opts.onClose?.(cur);
   }
   function toggleInfo(force) {
     infoOpen = force ?? !infoOpen;
@@ -196,13 +204,12 @@ export function openViewer(source, index, opts = {}) {
   }
   function setMsg(text, progress) {
     msg.hidden = !text;
-    msg.replaceChildren();
-    if (text) msg.append(text, progress != null ? h('div', { class: 'bar' }, h('i', { style: { width: `${Math.round(progress * 100)}%` } })) : '');
+    msg.replaceChildren(text, progress != null ? h('div', { class: 'bar' }, h('i', { style: { width: `${Math.round(progress * 100)}%` } })) : null);
   }
 
   async function show(i) {
     const my = ++token;
-    cur = i; hires = false; detail = null; z.s = 1; z.x = 0; z.y = 0; setMsg('');
+    cur = i; hires = false; detail = null; zoomReset(); setMsg('');
     media.querySelector('video')?.pause();
     item = await source.item(i);
     if (my !== token) return;
@@ -221,14 +228,13 @@ export function openViewer(source, index, opts = {}) {
       if (my !== token) return;
       fit();
     } else if (item[1] === 1) {
-      const v = h('video', { controls: true, playsinline: true, preload: 'metadata', poster: `/poster/${id}` });
-      media.append(v); fit();
+      media.append(videoEl()); fit();
     } else {
       const img = h('img', { alt: '', draggable: 'false', src: `/thumb/${id}` });
       media.append(img); fit();
       const sw = Math.max(stage.clientWidth, stage.clientHeight) * (window.devicePixelRatio || 1);
       const full = new Image();
-      full.onload = () => { if (my === token && !hires) { img.src = full.src; } };
+      full.onload = () => { if (my === token && !hires) img.src = full.src; };
       full.onerror = () => { if (my === token) setMsg('這張圖片無法顯示'); };
       full.src = `/img/${id}?w=${sw > 2200 ? 3200 : sw > 1300 ? 2048 : 1280}`;
     }
@@ -272,8 +278,7 @@ export function openViewer(source, index, opts = {}) {
 
   function go(d) {
     const n = cur + d;
-    if (n < 0 || n >= source.total) return;
-    show(n);
+    if (n >= 0 && n < source.total) show(n);
   }
 
   // ---------- 人臉 ----------
@@ -285,7 +290,7 @@ export function openViewer(source, index, opts = {}) {
       if (!showFaces && !marked(f)) continue;
       media.append(h('div', {
         class: `fbox ${f.name ? '' : 'unk'} ${marked(f) ? 'mark' : ''}`, title: f.name || '點一下命名',
-        style: { left: `${f.x * 100}%`, top: `${f.y * 100}%`, width: `${f.w * 100}%`, height: `${f.h * 100}%` },
+        style: boxStyle(f.x, f.y, f.w, f.h),
         onclick: (e) => { e.stopPropagation(); nameFace(f); },
       }, h('span', {}, f.name || '這是誰？')));
     }
@@ -298,20 +303,23 @@ export function openViewer(source, index, opts = {}) {
     z.x = (0.5 - f.x - f.w / 2) * W * z.s; z.y = (0.5 - f.y - f.h / 2) * H * z.s;
     applyZoom();
   }
-  async function nameFace(f) {
+  function nameFace(f) {
     if (opts.check) { close(); return; }                     // 從「這是誰？」打開來確認的 → 回去那裡選人
-    try {
-      const res = await nameFaceDialog(f.id, f.name || '', { photo: false });
-      if (!res) return;
+    attempt(async () => {
+      if (!await nameFaceDialog(f.id, f.name || '', { photo: false })) return;
       detail = await get(`/api/media/${item[0]}`);
       drawFaces(); drawInfo();
-    } catch (e) { toast(e.message, 'err'); }
+    });
   }
 
   // ---------- 資訊面板 ----------
   function drawInfo() {
     if (!detail) { info.replaceChildren(h('div', { class: 'spinner', style: { margin: '30px auto' } })); return; }
     const d = detail;
+    const setDate = (path, body, done) => attempt(async () => {
+      await post(path, { ids: [d.id], ...body }); toast(done, 'ok');
+      detail = await get(`/api/media/${d.id}`); drawInfo(); emit('library-changed');
+    });
     const sec = (color, ic, label, ...kids) => h('section', {}, h('h4', {}, h('i', { style: { background: `var(--${color})` }, html: icon(ic) }), label), ...kids);
     const faces = d.faces || [];
     const people = faces.length
@@ -332,12 +340,9 @@ export function openViewer(source, index, opts = {}) {
       isMobile() ? h('div', { class: 'row', style: { justifyContent: 'flex-end' } }, h('button', { class: 'btn ghost icon', html: icon('x'), onclick: () => toggleInfo(false) })) : null,
       sec('blue', 'clock', '時間 WHEN', h('div', { class: 'big' }, fmtDateTime(d.taken_at)), h('div', { class: 'sub' }, SRC_NOTE[d.taken_src] || ''),
         h('div', { class: 'row', style: { marginTop: '8px' } }, h('button', { class: 'btn sm', html: `${icon('edit')}修改日期`, onclick: async () => {
-          const w = await askDate(1, d.taken_at);
-          if (!w) return;
-          try { await post('/api/dates/set', { ids: [d.id], when: w }); toast('已修改日期', 'ok'); detail = await get(`/api/media/${d.id}`); drawInfo(); emit('library-changed'); } catch (e) { toast(e.message, 'err'); }
-        } }), d.taken_orig ? h('button', { class: 'btn sm ghost', onclick: async () => {
-          await post('/api/dates/reset', { ids: [d.id] }); toast('已還原成原本的日期', 'ok'); detail = await get(`/api/media/${d.id}`); drawInfo(); emit('library-changed');
-        } }, '還原') : null)),
+          const when = await askDate(1, d.taken_at);
+          if (when) setDate('/api/dates/set', { when }, '已修改日期');
+        } }), d.taken_orig ? h('button', { class: 'btn sm ghost', onclick: () => setDate('/api/dates/reset', {}, '已還原成原本的日期') }, '還原') : null)),
       sec('green', 'pin', '地點 WHERE', ...where),
       sec('orange', 'users', '人物 WHO', people),
       sec('navy', d.kind === 1 ? 'video' : 'image', '檔案', h('dl', {},
@@ -349,7 +354,7 @@ export function openViewer(source, index, opts = {}) {
       loadLeaflet().then((L) => {
         const box = info.querySelector('.minimap');
         if (!box || !box.isConnected) return;
-        mini = L.map(box, { zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, keyboard: false }).setView([d.lat, d.lon], 12);
+        const mini = L.map(box, { zoomControl: false, attributionControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, touchZoom: false, keyboard: false }).setView([d.lat, d.lon], 12);
         L.tileLayer(TILE_URL, { attribution: TILE_ATTR, maxZoom: 19 }).addTo(mini);
         L.circleMarker([d.lat, d.lon], { radius: 8, color: '#fff', weight: 3, fillColor: '#24B54B', fillOpacity: 1 }).addTo(mini);
       }).catch(() => {});
@@ -359,29 +364,29 @@ export function openViewer(source, index, opts = {}) {
   // ---------- 刪除 ----------
   async function del() {
     if (!item) return;
-    const ok = await confirmDialog('移到資源回收筒？', '這個檔案會從照片資料夾移到 Windows 資源回收筒，之後可以從回收筒還原。', { ok: '移到回收筒', cls: 'danger' });
-    if (!ok) return;
-    try {
+    if (!await confirmDialog('移到資源回收筒？', '這個檔案會從照片資料夾移到 Windows 資源回收筒，之後可以從回收筒還原。', { ok: '移到回收筒', cls: 'danger' })) return;
+    attempt(async () => {
       const res = await post('/api/delete', { ids: [item[0]] });
       if (res.failed.length) throw new Error(`刪除失敗：${res.failed[0].error}`);
       toast('已移到資源回收筒', 'ok');
       emit('status-refresh');
       if (source.items) source.items.splice(cur, 1);
       await source.reload(true);
-      opts.onDeleted && opts.onDeleted(item[0]);
+      opts.onDeleted?.(item[0]);
       if (!source.total) close(); else show(Math.min(cur, source.total - 1));
-    } catch (e) { toast(e.message, 'err'); }
+    });
   }
 
   // ---------- 手勢：滑動切換、雙擊 / 滾輪 / 雙指縮放、拖曳平移 ----------
   const pts = new Map();
   let start = null, pinch = null, lastTap = 0;
+  const apart = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
   const zoomAt = (ns, cx, cy) => {
     ns = Math.max(1, Math.min(8, ns));
     const r = stage.getBoundingClientRect();
     const ox = cx - r.left - r.width / 2, oy = cy - r.top - r.height / 2;
     z.x = ox - (ox - z.x) * (ns / z.s); z.y = oy - (oy - z.y) * (ns / z.s); z.s = ns;
-    if (ns === 1) { z.x = 0; z.y = 0; }
+    if (ns === 1) zoomReset();
     applyZoom();
   };
   stage.addEventListener('wheel', (e) => {
@@ -394,8 +399,7 @@ export function openViewer(source, index, opts = {}) {
     pts.set(e.pointerId, e);
     if (pts.size === 1) start = { x: e.clientX, y: e.clientY, zx: z.x, zy: z.y, t: Date.now(), moved: false };
     if (pts.size === 2) {
-      const [a, b] = [...pts.values()];
-      pinch = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), s: z.s };
+      pinch = { d: apart(...pts.values()), s: z.s };
       start = null;
     }
   });
@@ -404,7 +408,7 @@ export function openViewer(source, index, opts = {}) {
     pts.set(e.pointerId, e);
     if (pinch && pts.size === 2 && isPic()) {
       const [a, b] = [...pts.values()];
-      zoomAt(pinch.s * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / pinch.d, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+      zoomAt(pinch.s * apart(a, b) / pinch.d, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
     } else if (start) {
       const dx = e.clientX - start.x, dy = e.clientY - start.y;
       if (Math.abs(dx) + Math.abs(dy) > 6) start.moved = true;

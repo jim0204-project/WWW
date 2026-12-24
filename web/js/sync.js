@@ -1,6 +1,6 @@
 // 工具 → 同步備份：比對來源（A）與備份（B），列出差異，勾選或一次全部同步
-import { h, icon, get, post, num, fmtBytes, toast, confirmDialog, emit, libId } from './ui.js';
-import { pickFolder } from './libraries.js';
+import { h, icon, get, post, num, fmtBytes, fmtStamp, toast, attempt, confirmDialog, emit, libId, progress } from './ui.js';
+import { browseBtn } from './libraries.js';
 
 const TYPES = [
   { k: 'missing', t: '備份沒有的', c: 'var(--blue)', d: '只在來源 A 有 → 複製到備份 B' },
@@ -9,32 +9,29 @@ const TYPES = [
   { k: 'renamed', t: '位置或檔名不同', c: '#7C8CF8', d: '內容相同，只是放在不同資料夾或改過名 → 同步時把 B 的檔案搬移 / 改名成和 A 一樣' },
 ];
 const PAGE = 100;
-const when = (t) => new Date(t * 1000).toLocaleString('zh-TW', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+const when = (t) => fmtStamp(t, true);
 
 export async function syncTab(body) {
   let alive = true, timer = 0, info = await get('/api/sync'), type = null, wasRunning = false, listNo = 0;
   const sel = new Map();                       // 編號 → 大小
   const src = h('input', { class: 'input', value: info.src || info.saved_src, placeholder: '例如 D:\\照片', spellcheck: 'false', 'aria-label': '來源資料夾 A' });
   const dst = h('input', { class: 'input', value: info.dst || info.saved_dst, placeholder: '例如 E:\\照片備份', spellcheck: 'false', 'aria-label': '備份資料夾 B' });
-  const browse = (inp, title) => h('button', { class: 'btn', html: `${icon('folder')}瀏覽…`, onclick: async () => { const p = await pickFolder(inp.value, title); if (p) inp.value = p; } });
-  const go = h('button', { class: 'btn blue', html: `${icon('search')}開始比對`, onclick: compare });
+  const go = h('button', { class: 'btn blue', html: `${icon('search')}開始比對`, onclick: () => compare() });
   const out = h('div', { style: { marginTop: '14px' } });
   body.replaceChildren(
     h('div', { class: 'card' },
       h('h2', {}, '同步備份'),
       h('p', { class: 'sub', style: { marginTop: 0 } }, '比對兩個資料夾（含子資料夾）裡的照片影片，列出有差異的檔案，再決定要同步哪些。不會刪除任何檔案。'),
-      h('div', { class: 'syncpair' }, h('b', { class: 'ab a' }, 'A'), h('span', { class: 'lbl' }, '來源'), src, browse(src, '選擇來源資料夾 A'),
-        h('b', { class: 'ab b' }, 'B'), h('span', { class: 'lbl' }, '備份'), dst, browse(dst, '選擇備份資料夾 B')),
+      h('div', { class: 'syncpair' }, h('b', { class: 'ab a' }, 'A'), h('span', { class: 'lbl' }, '來源'), src, browseBtn(src, '選擇來源資料夾 A'),
+        h('b', { class: 'ab b' }, 'B'), h('span', { class: 'lbl' }, '備份'), dst, browseBtn(dst, '選擇備份資料夾 B')),
       h('div', { class: 'row', style: { marginTop: '12px' } }, go)),
     out);
 
-  async function compare() {
-    try {
-      await post('/api/sync/compare', { src: src.value, dst: dst.value });
-      sel.clear(); type = null;
-      poll();
-    } catch (e) { toast(e.message, 'err'); }
-  }
+  const compare = () => attempt(async () => {
+    await post('/api/sync/compare', { src: src.value, dst: dst.value });
+    sel.clear(); type = null;
+    poll();
+  });
 
   async function poll() {
     clearTimeout(timer);
@@ -57,14 +54,15 @@ export async function syncTab(body) {
     out.replaceChildren(h('div', { class: 'card' }, h('h2', {}, copy ? '同步中…' : '比對中…'),
       h('p', {}, copy ? `${num(info.done)} / ${num(info.total)} 個檔案　${fmtBytes(info.bytes)} / ${fmtBytes(info.bytes_total)}`
         : `${info.message}　${num(info.done)}${info.total ? ` / ${num(info.total)}` : ' 個檔案'}`),
-      h('div', { class: 'bar light' }, h('i', { style: { width: `${Math.min(100, pct * 100)}%` } })),
+      progress(Math.min(100, pct * 100)),
       h('p', { class: 'sub' }, '可以離開這個頁面，作業會在電腦上繼續進行。'),
       h('button', { class: 'btn', onclick: () => post('/api/sync/cancel').then(() => toast('取消中…')) }, '取消')));
   }
 
   function drawResult() {
     const cards = [];
-    if (info.error) cards.push(h('div', { class: 'card' }, h('span', { class: 'badge red' }, info.error === '已取消' ? '已取消' : '注意'), info.error === '已取消' ? (info.summary ? ' 已完成的檔案會保留，其餘可以再次同步。' : ' 比對沒有完成，請重新開始。') : ` ${info.error}`));
+    if (info.error === '已取消') cards.push(h('div', { class: 'card' }, h('span', { class: 'badge red' }, '已取消'), info.summary ? ' 已完成的檔案會保留，其餘可以再次同步。' : ' 比對沒有完成，請重新開始。'));
+    else if (info.error) cards.push(h('div', { class: 'card' }, h('span', { class: 'badge red' }, '注意'), ` ${info.error}`));
     if (info.summary) {
       const s = info.summary;
       cards.push(h('div', { class: 'card' }, h('h2', {}, '同步結果'), h('p', {}, `已同步 ${num(s.ok)} 個檔案${s.failed ? `，${num(s.failed)} 個失敗（原因列在下方清單）` : ''}。`),
@@ -122,7 +120,7 @@ export async function syncTab(body) {
     };
     async function load() {
       more.disabled = true;
-      try {
+      await attempt(async () => {
         const d = await get('/api/sync/items', { type: t, offset: shown, limit: PAGE });
         if (!alive || no !== listNo) return;
         rows.append(d.items.map(row));
@@ -130,7 +128,7 @@ export async function syncTab(body) {
         more.hidden = shown >= d.total;
         more.textContent = `顯示更多（還有 ${num(d.total - shown)} 個）`;
         refresh();
-      } catch (e) { toast(e.message, 'err'); }
+      });
       more.disabled = false;
     }
     if (!alive || no !== listNo) return;
@@ -139,7 +137,8 @@ export async function syncTab(body) {
   }
 
   async function start(payload) {
-    try { await post('/api/sync/run', { job: info.job, ...payload }); wasRunning = true; poll(); } catch (e) { toast(e.message, 'err'); poll(); }
+    if (await attempt(() => post('/api/sync/run', { job: info.job, ...payload }))) wasRunning = true;
+    poll();
   }
   async function runAll(c) {
     const text = [`來源 A：${info.src}`, `備份 B：${info.dst}`, '',

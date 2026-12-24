@@ -6,7 +6,7 @@ import logging
 import os
 import subprocess
 import threading
-import time
+from contextlib import suppress
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -35,15 +35,8 @@ def open_image(path: str, max_side: int | None = None) -> Image.Image:
         return _open_raw(path)
     im = Image.open(path)
     if max_side and im.format in ("JPEG", "MPO"):
-        try:
+        with suppress(Exception):
             im.draft("RGB", (max_side, max_side))
-        except Exception:  # noqa: BLE001
-            pass
-    try:
-        if getattr(im, "is_animated", False):
-            im.seek(0)
-    except Exception:  # noqa: BLE001
-        pass
     im = ImageOps.exif_transpose(im)
     if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
         im = im.convert("RGBA")
@@ -53,6 +46,17 @@ def open_image(path: str, max_side: int | None = None) -> Image.Image:
     elif im.mode != "RGB":
         im = im.convert("RGB")
     return im
+
+
+def frame(path: str, kind: int, mid: int, duration: float | None, max_side: int) -> Image.Image:
+    """照片本身；影片則是封面（還沒有就先擷取）。"""
+    if kind != 1:
+        return open_image(path, max_side)
+    p = poster_path(mid)
+    if not p.exists() and make_poster(path, mid, duration) is None:
+        raise RuntimeError("無法擷取影片畫面")
+    with Image.open(p) as im:
+        return im.convert("RGB")
 
 
 def _open_raw(path: str) -> Image.Image:
@@ -149,16 +153,12 @@ class Transcoder:
 
     def _has_nvenc(self) -> bool:
         if self._nvenc is None:
-            ok = False
-            if FFMPEG:
-                try:
-                    r = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                             "color=c=black:s=320x240:d=0.2", "-c:v", "h264_nvenc", "-f", "null", "-"], timeout=20)
-                    ok = r.returncode == 0
-                except Exception:  # noqa: BLE001
-                    ok = False
-            self._nvenc = ok
-            log.info("NVENC 硬體編碼：%s", "可用" if ok else "不可用，改用 CPU")
+            try:
+                self._nvenc = run([FFMPEG, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.2",
+                                   "-c:v", "h264_nvenc", "-f", "null", "-"], timeout=20).returncode == 0
+            except Exception:  # noqa: BLE001
+                self._nvenc = False
+            log.info("NVENC 硬體編碼：%s", "可用" if self._nvenc else "不可用，改用 CPU")
         return self._nvenc
 
     def status(self, mid: int) -> dict:
@@ -249,22 +249,5 @@ transcoder = Transcoder()
 def remove_derived(mid: int) -> None:
     """刪除某個項目的縮圖、封面、轉檔快取。"""
     for p in (thumb_path(mid), poster_path(mid), transcoder.out_path(mid)):
-        try:
+        with suppress(OSError):
             p.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-
-def wait_stable(path: str, tries: int = 3) -> bool:
-    """確認檔案沒有正在被寫入（複製中）。"""
-    try:
-        s1 = os.path.getsize(path)
-        for _ in range(tries):
-            time.sleep(0.2)
-            s2 = os.path.getsize(path)
-            if s1 == s2:
-                return True
-            s1 = s2
-    except OSError:
-        return False
-    return False

@@ -27,6 +27,7 @@ from .config import cfg, current_lib
 log = logging.getLogger("www.dates")
 AUTO = "('seq','near','about','era')"      # 程式推算出來的日期（about：線索不足，只是大約；era：只知道是哪支手機的時期）
 GUESSED = "('filename','mtime','seq','near','about','era')"      # 檔案裡沒有拍攝時間
+FIXED = "('manual','match','icloud','seq','near','about','era')"        # 修正過的日期
 ERA_MIN = 20                          # 同一支手機至少要有這麼多張有日期的照片，才拿來估時期
 TODO = ("mtime", "near", "about")     # 還能再推算得更準的
 SURE = ("exif", "video", "made", "icloud")      # 記著確實的時間，可以拿來當參考
@@ -55,7 +56,7 @@ def _look(mid: int) -> np.ndarray | None:
             v = np.asarray(im.convert("L").resize((32, 32), Image.BILINEAR), np.float32).ravel()
     except OSError:
         return None
-    v = v - v.mean()
+    v -= v.mean()
     n = float(np.linalg.norm(v))
     return v / n if n > 50 else None                 # 幾乎全黑或全白的畫面不拿來比
 
@@ -104,26 +105,19 @@ def suggestions() -> list[dict]:
         if lib not in _cache or _cache[lib][0] != key:
             _cache[lib] = (key, _match())
         pairs = _cache[lib][1]
-    now = {r["id"]: r for r in db.q("SELECT id, name, taken_at, taken_src FROM media WHERE kind=0")}
-    out = []
-    for i, j in pairs:
-        a, b = now.get(i), now.get(j)
-        if a and b and a["taken_src"] in ("filename", "mtime", "seq", "near", "about", "era") and b["taken_src"] == "exif" \
-                and a["taken_at"][:16] != b["taken_at"][:16]:
-            out.append({"id": i, "name": a["name"], "now": a["taken_at"], "from": j, "to": b["taken_at"]})
-    out.sort(key=lambda x: (x["now"][:10] == x["to"][:10], x["to"]))
-    return out
+    guessed, exif = ({r["id"]: r for r in db.q(f"SELECT id, name, taken_at FROM media WHERE kind=0 AND taken_src {x}")}
+                     for x in (f"IN {GUESSED}", "= 'exif'"))
+    out = [{"id": i, "name": guessed[i]["name"], "now": guessed[i]["taken_at"], "from": j, "to": exif[j]["taken_at"]}
+           for i, j in pairs if i in guessed and j in exif and guessed[i]["taken_at"][:16] != exif[j]["taken_at"][:16]]
+    return sorted(out, key=lambda x: (x["now"][:10] == x["to"][:10], x["to"]))
 
 
 def batches() -> list[dict]:
     rows = db.q(f"SELECT substr(taken_at,1,16) t, COUNT(*) n FROM media WHERE taken_src IN {GUESSED} "
                 f"GROUP BY t HAVING n >= {BATCH_MIN} ORDER BY n DESC")
-    out = []
-    for r in rows:
-        ids = [x[0] for x in db.q(f"SELECT id FROM media WHERE taken_at BETWEEN ? AND ? AND taken_src IN {GUESSED} "
-                                  "ORDER BY id LIMIT 4", (r["t"], r["t"] + ":99"))]
-        out.append({"t": r["t"], "count": r["n"], "covers": ids})
-    return out
+    return [{"t": r["t"], "count": r["n"],
+             "covers": db.col(f"SELECT id FROM media WHERE taken_at BETWEEN ? AND ? AND taken_src IN {GUESSED} ORDER BY id LIMIT 4",
+                              (r["t"], r["t"] + ":99"))} for r in rows]
 
 
 def write(rows: list[tuple[datetime, str, int]]) -> int:
@@ -151,7 +145,6 @@ def _packs() -> dict[tuple[str, int], list[tuple[str, int, float]]]:
         except OSError:
             dirs = []
     out: dict[tuple[str, int], list[tuple[str, int, float]]] = {}
-    seen = 0
     for d in dirs:
         try:
             files = sorted(p for p in Path(d).iterdir() if p.suffix.lower() == ".zip" and p.is_file())
@@ -167,7 +160,6 @@ def _packs() -> dict[tuple[str, int], list[tuple[str, int, float]]]:
                                             for i in z.infolist() if not i.is_dir()]
             except (OSError, ValueError, zipfile.BadZipFile):
                 continue
-            seen += 1
             for n, (name, size, ts) in enumerate(_pack_cache[key]):
                 out.setdefault((name, size), []).append((str(p), n, ts))
     for key in [k for k in _pack_cache if not os.path.exists(k[0])]:
@@ -187,7 +179,8 @@ def _ext(name: str) -> str:
 def _synced() -> list[tuple[datetime, str, int]]:
     """「iCloud 照片」同步資料夾（iCloud for Windows）裡，每個檔案的建立時間就是手機「照片」顯示的時間。
     檔名、大小都相同的就是同一個檔案。只看目錄資訊，不開檔案（開了會從 iCloud 下載）。"""
-    todo = db.q("SELECT id, name, size, mtime, taken_at, taken_src FROM media WHERE taken_src IN ('filename','mtime','seq','near','about','era','made')")
+    todo = db.q("SELECT id, name, size, mtime, taken_at, taken_src FROM media "
+                f"WHERE taken_src IN {GUESSED} OR taken_src='made'")
     dirs = _sync_dirs() if todo else []
     if not dirs:
         return []
@@ -254,8 +247,8 @@ def _clock() -> list[tuple[datetime, str, int]]:
     """拍的時候手機時鐘沒設定（日期落在 1990 年以前）：只知道是哪支手機拍的，取那支手機其他照片的中間日期。只是大約。"""
     out = []
     for r in db.q("SELECT id, camera FROM media WHERE taken_src='mtime' AND taken_at < '1990' AND camera IS NOT NULL AND camera <> ''"):
-        when = [x["taken_at"] for x in db.q("SELECT taken_at FROM media WHERE camera=? AND taken_src='exif' AND taken_at >= '1990' "
-                                            "ORDER BY taken_at", (r["camera"],))]
+        when = db.col("SELECT taken_at FROM media WHERE camera=? AND taken_src='exif' AND taken_at >= '1990' ORDER BY taken_at",
+                      (r["camera"],))
         if len(when) >= ERA_MIN:
             out.append((datetime.fromisoformat(when[len(when) // 2]), "era", r["id"]))
     return out
@@ -282,8 +275,12 @@ def infer() -> list[tuple[datetime, str, int]]:
     return out + _infer_run(run, where, inpack)
 
 
+def _spec(r) -> tuple:
+    return r["width"], r["height"], r["name"].rsplit(".", 1)[-1].lower()
+
+
 def _anchor(r) -> tuple:
-    return (datetime.fromisoformat(r["taken_at"]), r["taken_src"] == "made" and (r["width"], r["height"], r["name"].rsplit(".", 1)[-1].lower()))
+    return datetime.fromisoformat(r["taken_at"]), r["taken_src"] == "made" and _spec(r)
 
 
 def _infer_run(run: list, where: dict, inpack: dict) -> list[tuple[datetime, str, int]]:
@@ -316,7 +313,7 @@ def _infer_run(run: list, where: dict, inpack: dict) -> list[tuple[datetime, str
                 pool, reach = [(abs(n - at), t2, kind) for n, t2, kind in inpack.get(pack, ()) if t2 <= limit], None
             else:
                 pool, reach = [(abs(m2 - r["mtime"]), t2, kind) for m2, t2, kind in sure if t2 <= limit], 30
-            t, src = _among(pool, reach, (r["width"], r["height"], r["name"].rsplit(".", 1)[-1].lower()))
+            t, src = _among(pool, reach, _spec(r))
         if t is not None:
             out.append((t.replace(microsecond=0), src, r["id"]))
     return out
@@ -345,7 +342,7 @@ def apply_inferred() -> int:
     era = write(_clock())
     now = {r["id"]: (r["taken_at"], r["taken_src"]) for r in db.q(f"SELECT id, taken_at, taken_src FROM media WHERE taken_src IN {TODO}")}
     rows = [r for r in infer() if now.get(r[2]) != (r[0].strftime("%Y-%m-%d %H:%M:%S"), r[1])]
-    m = write(rows) if rows else 0
+    m = write(rows)
     if exact or n or m or era:
         log.info("自動推算日期：iCloud 同步資料夾 %d，內藏製作時間 %d，流水號 %d，前後順序 %d，大約 %d，同一支手機的時期 %d", exact, n,
                  *(sum(r[1] == s for r in rows) for s in ("seq", "near", "about")), era)
@@ -365,7 +362,7 @@ def set_date(ids: list[int], when: str) -> int:
     order = []
     for s in range(0, len(ids), 500):
         part = ids[s:s + 500]
-        order += db.q(f"SELECT id, taken_at, name FROM media WHERE id IN ({','.join('?' * len(part))})", part)
+        order += db.q(f"SELECT id, taken_at, name FROM media WHERE id IN ({db.marks(part)})", part)
     order.sort(key=lambda r: (r["taken_at"], r["name"]))
     t = t.replace(second=0, microsecond=0)
     return write([(t + timedelta(seconds=min(59, i)), "manual", r["id"]) for i, r in enumerate(order)])
@@ -374,12 +371,11 @@ def set_date(ids: list[int], when: str) -> int:
 def reset(ids: list[int]) -> int:
     rows = []
     for i in ids:
-        r = db.q1("SELECT taken_orig FROM media WHERE id=? AND taken_orig IS NOT NULL", (i,))
+        r = db.q1(f"SELECT taken_orig, taken_src IN {AUTO} OR taken_src IN ('made','icloud') FROM media "
+                  "WHERE id=? AND taken_orig IS NOT NULL", (i,))
         if r:
-            t, src = r[0].split("|")
-            if db.val(f"SELECT taken_src IN {AUTO} OR taken_src IN ('made','icloud') FROM media WHERE id=?", (i,)):
-                src = "manual"                            # 使用者不要推算的日期 → 之後也不再推算
-            rows.append((datetime.fromisoformat(t), src, i))
+            t, src = r[0].split("|")                      # 使用者不要推算的日期 → 之後也不再推算
+            rows.append((datetime.fromisoformat(t), "manual" if r[1] else src, i))
     n = write(rows)
     db.executemany("UPDATE media SET taken_orig=NULL WHERE id=?", [(r[2],) for r in rows])
     return n

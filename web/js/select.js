@@ -1,5 +1,5 @@
 // 照片格的選取模式：勾選照片 → 刪除（時間、地點、分類共用）
-import { h, icon, get, post, num, fmtBytes, toast, modal, emit } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, toast, attempt, modal, emit } from './ui.js';
 
 const ALL_MAX = 2000;                                      // 超過這麼多張就不提供「全選」，避免一次選到整個照片庫
 
@@ -12,27 +12,25 @@ export function selectMode({ grid, button, bar, extra, exit = false, onDeleted }
   function start() { sel = new Set(); sizes.clear(); grid.setSelecting(sel, draw, sizes); label(); draw(); }
   function stop() { if (!sel) return; sel = null; grid.setSelecting(null); label(); draw(); }
 
-  async function all() {
-    try {
-      const { ids } = await get('/api/media/ids', grid.params());
-      if (!sel) return;
-      const full = ids.length > 0 && ids.every(([i]) => sel.has(i));
-      for (const [i, b] of ids) { sizes.set(i, b); full ? sel.delete(i) : sel.add(i); }
-      grid.paintSelection(); draw();
-    } catch (e) { toast(e.message, 'err'); }
-  }
+  const all = () => attempt(async () => {
+    const { ids } = await get('/api/media/ids', grid.params());
+    if (!sel) return;
+    const full = ids.length > 0 && ids.every(([i]) => sel.has(i));
+    for (const [i, b] of ids) { sizes.set(i, b); full ? sel.delete(i) : sel.add(i); }
+    grid.paintSelection(); draw();
+  });
 
   function draw() {
     bar.hidden = !sel;
     if (!sel || busy) return;
     const ids = [...sel];
-    bar.replaceChildren(...[
+    bar.replaceChildren(
       h('b', { class: 'grow' }, ids.length ? `已選 ${num(ids.length)} 個（${fmtBytes(bytesOf(ids))}）` : '點照片來選取，再點一次取消'),
       ids.length ? h('button', { class: 'btn', onclick: () => { sel.clear(); grid.paintSelection(); draw(); } }, '清除選取') : null,
       grid.total && grid.total <= ALL_MAX ? h('button', { class: 'btn', onclick: all }, `全選 ${num(grid.total)} 個`) : null,
-      ...(extra ? extra(ids) : []),
+      extra?.(ids),
       h('button', { class: 'btn danger', disabled: !ids.length, onclick: remove, html: `${icon('trash')}刪除` }),
-      exit ? h('button', { class: 'btn', onclick: stop }, '結束') : null].filter(Boolean));   // 選取按鈕會捲走的頁面才需要
+      exit ? h('button', { class: 'btn', onclick: stop }, '結束') : null);   // 選取按鈕會捲走的頁面才需要
   }
 
   // 刪除前列出縮圖，確認選到的是哪些
@@ -69,5 +67,5 @@ export function selectMode({ grid, button, bar, extra, exit = false, onDeleted }
   button.onclick = () => { if (!busy) (sel ? stop() : start()); };
   bar.hidden = true;
   label();
-  return { stop, get active() { return !!sel; } };
+  return { stop };
 }

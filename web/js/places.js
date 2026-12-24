@@ -1,5 +1,5 @@
 // 地點（Where）：全球地圖 + 目前地圖範圍內拍攝的照片影片
-import { h, icon, get, num, toast, modal, isMobile, loadLeaflet, TILE_URL, TILE_ATTR, on, libId, frozen } from './ui.js';
+import { h, icon, get, num, toast, attempt, modal, isMobile, loadLeaflet, TILE_URL, TILE_ATTR, on, libId, frozen, pageHead } from './ui.js';
 import { MediaGrid, filterBar, filterParams, placeListEl } from './grid.js';
 import { openViewer, staticSource } from './viewer.js';
 import { selectMode } from './select.js';
@@ -17,7 +17,7 @@ export async function placesView(view, params) {
   const listBtn = h('button', { class: 'btn', html: `${icon('list')}地點清單`, onclick: () => openList() });
   const worldBtn = h('button', { class: 'btn icon', title: '顯示全部', html: icon('globe'), onclick: () => fitAll() });
   const page = h('div', { class: 'page' },
-    frozen(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '地點'), sub), h('div', { class: 'row' }, listBtn)), bar.el),
+    frozen(pageHead('地點', sub, h('div', { class: 'row' }, listBtn)), bar.el),
     h('div', { class: 'where' },
       h('div', { class: 'mapbox' }, mapEl, h('div', { class: 'map-tools' }, worldBtn)),
       h('div', { class: 'areapanel' }, h('header', {}, h('span', { html: icon('pin'), style: { color: 'var(--green)', display: 'flex' } }), areaTitle, areaCount, selBtn), scrollBox)), selBar);
@@ -25,14 +25,12 @@ export async function placesView(view, params) {
 
   const fixed = () => filterParams({}, filters);
 
-  async function loadSummary() {
-    try {
-      placesData = await get('/api/places', fixed());
-      if (!alive) return;
-      const countries = new Set(placesData.places.map((p) => p.cc)).size;
-      sub.textContent = `${num(placesData.with_gps)} 個項目有 GPS 位置（共 ${num(placesData.total)} 個），分布在 ${countries} 個國家 / 地區、${placesData.places.length} 個地點。拖曳或縮放地圖，${isMobile() ? '下方' : '右側'}會列出該區域拍攝的照片影片。`;
-    } catch (e) { toast(e.message, 'err'); }
-  }
+  const loadSummary = () => attempt(async () => {
+    placesData = await get('/api/places', fixed());
+    if (!alive) return;
+    const countries = new Set(placesData.places.map((p) => p.cc)).size;
+    sub.textContent = `${num(placesData.with_gps)} 個項目有 GPS 位置（共 ${num(placesData.total)} 個），分布在 ${countries} 個國家 / 地區、${placesData.places.length} 個地點。拖曳或縮放地圖，${isMobile() ? '下方' : '右側'}會列出該區域拍攝的照片影片。`;
+  });
 
   let L;
   try { L = await loadLeaflet(); } catch (e) { toast(e.message, 'err'); return () => {}; }
@@ -88,23 +86,23 @@ export async function placesView(view, params) {
     try { sessionStorage.setItem(`www.map.${libId}`, JSON.stringify({ c: map.getCenter(), z: map.getZoom() })); } catch { /* ignore */ }
   }
 
+  /** 讓地圖剛好容納這些範圍 [西, 南, 東, 北]；single：全部幾乎在同一點時的縮放大小 */
+  function fitTo(boxes, single) {
+    const [w, s] = [0, 1].map((k) => Math.min(...boxes.map((b) => b[k]))), [e, n] = [2, 3].map((k) => Math.max(...boxes.map((b) => b[k])));
+    if (e - w < 0.01 && n - s < 0.01) map.setView([(s + n) / 2, (w + e) / 2], single);
+    else map.fitBounds([[s, w], [n, e]], { padding: [50, 50], maxZoom: single + 1 });
+  }
+
   async function fitAll() {
-    const data = await get('/api/map', { ...fixed(), zoom: 1 });
-    if (!data.clusters.length) { map.setView([23.7, 121], 7); return; }
-    let w = 180, s = 90, e = -180, n = -90;
-    for (const c of data.clusters) { w = Math.min(w, c[4]); s = Math.min(s, c[5]); e = Math.max(e, c[6]); n = Math.max(n, c[7]); }
-    if (e - w < 0.01 && n - s < 0.01) map.setView([(s + n) / 2, (w + e) / 2], 13);
-    else map.fitBounds([[s, w], [n, e]], { padding: [50, 50], maxZoom: 14 });
+    const { clusters } = await get('/api/map', { ...fixed(), zoom: 1 });
+    if (clusters.length) fitTo(clusters.map((c) => c.slice(4, 8)), 13); else map.setView([23.7, 121], 7);
   }
 
   function openList() {
     if (!placesData) return;
     const fit = (list) => {
-      let w = 180, s = 90, e = -180, n = -90;
-      for (const p of list) { w = Math.min(w, p.bounds[0]); s = Math.min(s, p.bounds[1]); e = Math.max(e, p.bounds[2]); n = Math.max(n, p.bounds[3]); }
       dlg.close();
-      if (e - w < 0.01 && n - s < 0.01) map.setView([(s + n) / 2, (w + e) / 2], 14);
-      else map.fitBounds([[s, w], [n, e]], { padding: [50, 50], maxZoom: 15 });
+      fitTo(list.map((p) => p.bounds), 14);
       if (isMobile()) view.scrollTop = 0;
     };
     const dlg = modal({
@@ -124,7 +122,7 @@ export async function placesView(view, params) {
   if (params.lat && params.lon) map.setView([Number(params.lat), Number(params.lon)], Number(params.z) || 15);
   else if (saved && saved.c) map.setView([saved.c.lat, saved.c.lng], saved.z);
   else { map.setView([23.7, 121], 7, { animate: false }); await fitAll(); }
-  setTimeout(() => { map && map.invalidateSize(); refresh(true); }, 60);
+  setTimeout(() => { map?.invalidateSize(); refresh(true); }, 60);
 
   const off = on('library-changed', () => { loadSummary(); refresh(); });
   return () => { alive = false; off(); clearTimeout(timer); grid?.destroy(); map?.remove(); map = null; };

@@ -9,13 +9,15 @@ import logging
 import os
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 
-from . import db, facecheck, follow, learn
+from . import db, facecheck, follow, imaging, learn
 from .config import FACE_CROPS, MODELS, cfg
+from .vec import find, unit, unpack
 
 log = logging.getLogger("www.faces")
 
@@ -56,12 +58,7 @@ def _umeyama(src: np.ndarray, dst: np.ndarray) -> np.ndarray | None:
     if rank == 0:
         return None
     if rank == 1:
-        if np.linalg.det(u) * np.linalg.det(vt) > 0:
-            r = u @ vt
-        else:
-            d2 = d.copy()
-            d2[1] = -1
-            r = u @ np.diag(d2) @ vt
+        r = u @ np.diag([1, 1 if np.linalg.det(u) * np.linalg.det(vt) > 0 else -1]) @ vt
     else:
         r = u @ np.diag(d) @ vt
     var = sd.var(0).sum()
@@ -72,6 +69,13 @@ def _umeyama(src: np.ndarray, dst: np.ndarray) -> np.ndarray | None:
     m[:, :2] = r * scale
     m[:, 2] = dm - scale * (r @ sm)
     return m
+
+
+def detector(size: tuple, score: float, top: int):
+    import cv2
+
+    return cv2.FaceDetectorYN.create("onnx", np.frombuffer(DET_MODEL.read_bytes(), np.uint8), np.empty(0, np.uint8),
+                                     size, score, 0.3, top)         # 用內容而不是路徑：OpenCV 讀不了中文路徑
 
 
 class FaceEngine:
@@ -88,10 +92,8 @@ class FaceEngine:
         return DET_MODEL.exists() and REC_MODEL.exists()
 
     def load(self) -> bool:
-        if self._det is not None and self._rec is not None:
-            return True
         with self._load_lock:
-            if self._det is not None and self._rec is not None:
+            if self._rec is not None:
                 return True
             if not self.available:
                 self.error = "還沒有人臉模型。再執行一次「時地人安裝檔」，在「模型與資料」那一步勾選人臉模型就會補上。"
@@ -102,14 +104,13 @@ class FaceEngine:
 
                 threads = max(2, min(8, (os.cpu_count() or 4) // 2))
                 cv2.setNumThreads(threads)
-                det = cv2.FaceDetectorYN.create("onnx", np.frombuffer(DET_MODEL.read_bytes(), np.uint8), np.empty(0, np.uint8),
-                                                (640, 640), DET_SCORE, 0.3, 5000)     # 用內容而不是路徑：OpenCV 讀不了中文路徑
+                self._det = detector((640, 640), DET_SCORE, 5000)
                 so = ort.SessionOptions()
                 so.intra_op_num_threads = threads
                 so.log_severity_level = 3
                 rec = ort.InferenceSession(str(REC_MODEL), sess_options=so, providers=["CPUExecutionProvider"])
                 self._in = rec.get_inputs()[0].name
-                self._det, self._rec = det, rec
+                self._rec = rec
                 self.error = None
                 log.info("人臉模型載入完成（%d 執行緒）", threads)
                 return True
@@ -146,9 +147,7 @@ class FaceEngine:
             self._det.setInputSize((w, h))
             _, dets = self._det.detect(arr)
         out: list[dict] = []
-        if dets is None:
-            return out, arr
-        for f in dets:
+        for f in dets if dets is not None else ():
             x, y, bw, bh = (float(v) for v in f[:4])
             score = float(f[14])
             if min(bw, bh) < MIN_FACE_PX or score < DET_SCORE:
@@ -204,17 +203,8 @@ def ensure_crop(fid: int) -> Path | None:
     f = db.q1("SELECT f.x, f.y, f.w, f.h, m.id, m.path, m.kind, m.duration FROM faces f JOIN media m ON m.id=f.media_id WHERE f.id=?", (fid,))
     if f is None or not cfg.photo_dir:
         return None
-    from . import imaging
     try:
-        full = str(cfg.photo_dir / f["path"])
-        if f["kind"] == 1:
-            src = imaging.poster_path(f["id"])
-            if not src.exists():
-                imaging.make_poster(full, f["id"], f["duration"])
-            with Image.open(src) as im:
-                im = im.convert("RGB")
-        else:
-            im = imaging.open_image(full, max_side=DET_LONG_SIDE)
+        im = imaging.frame(str(cfg.photo_dir / f["path"]), f["kind"], f["id"], f["duration"], DET_LONG_SIDE)
         arr = np.asarray(im.convert("RGB"))[:, :, ::-1].copy()
         h, w = arr.shape[:2]
         _save_crop(arr, (f["x"] * w, f["y"] * h, f["w"] * w, f["h"] * h), fid)
@@ -248,7 +238,7 @@ def store_faces(media_id: int, found: list[dict], arr: np.ndarray) -> int:
 
 
 def remove_media_faces(media_id: int) -> None:
-    ids = [r[0] for r in db.q("SELECT id FROM faces WHERE media_id=?", (media_id,))]
+    ids = db.col("SELECT id FROM faces WHERE media_id=?", (media_id,))
     db.execute("DELETE FROM faces WHERE media_id=?", (media_id,))
     for fid in ids:
         crop_path(fid).unlink(missing_ok=True)
@@ -257,17 +247,16 @@ def remove_media_faces(media_id: int) -> None:
 # ---------------------------------------------------------------- 分群
 def _load():
     rows = db.q("SELECT id, person_id, emb, score, size_px, (locked OR guess IS NOT NULL) locked, quality FROM faces WHERE emb IS NOT NULL ORDER BY id")
-    n = len(rows)
-    if n == 0:
+    if not rows:
         return None
-    ids = np.fromiter((r["id"] for r in rows), dtype=np.int64, count=n)
-    emb = np.frombuffer(b"".join(r["emb"] for r in rows), dtype=np.float16).reshape(n, EMB_DIM).astype(np.float32)
-    pid = np.fromiter((r["person_id"] or 0 for r in rows), dtype=np.int64, count=n)
-    locked = np.fromiter((bool(r["locked"]) for r in rows), dtype=bool, count=n)
-    core = np.fromiter(((r["score"] or 0) >= CORE_SCORE and (r["size_px"] or 0) >= CORE_PX for r in rows),
-                       dtype=bool, count=n)
-    clear = np.fromiter((r["quality"] is None or r["quality"] >= facecheck.CLEAR for r in rows), dtype=bool, count=n)
-    return ids, emb, pid, locked, core & clear, clear
+
+    def each(fn, dtype) -> np.ndarray:
+        return np.fromiter((fn(r) for r in rows), dtype=dtype, count=len(rows))
+
+    core = each(lambda r: (r["score"] or 0) >= CORE_SCORE and (r["size_px"] or 0) >= CORE_PX, bool)
+    clear = each(lambda r: r["quality"] is None or r["quality"] >= facecheck.CLEAR, bool)
+    return (each(lambda r: r["id"], np.int64), unpack(rows), each(lambda r: r["person_id"] or 0, np.int64),
+            each(lambda r: bool(r["locked"]), bool), core & clear, clear)
 
 
 def _centroids(emb: np.ndarray, pid: np.ndarray):
@@ -287,11 +276,108 @@ def _centroids(emb: np.ndarray, pid: np.ndarray):
 
 
 def _rejects() -> set[tuple[int, int]]:
-    s = set()
-    for r in db.q("SELECT a, b FROM person_reject"):
-        s.add((r[0], r[1]))
-        s.add((r[1], r[0]))
-    return s
+    return {p for a, b in db.q("SELECT a, b FROM person_reject") for p in ((a, b), (b, a))}
+
+
+def _named() -> set[int]:
+    return set(db.col("SELECT id FROM persons WHERE name != ''"))
+
+
+def _join(emb, pid, locked, core, clear, bans: dict) -> None:
+    """把還沒歸類的臉歸到最像的人物；都不像的，彼此夠像就暫時編成一組（負的編號）。直接改 pid。"""
+    thr = float(cfg.get("face_threshold") or 0.5)
+    weak = np.nonzero(~clear)[0]
+    next_tmp = -1
+    chunk_n = 384
+    for _ in range(8):
+        un = np.nonzero((pid == 0) & ~locked)[0]
+        changed = 0
+        for s in range(0, un.size, chunk_n):
+            chunk = un[s:s + chunk_n]
+            sims = emb[chunk] @ emb.T
+            sims[np.arange(chunk.size), chunk] = -1.0
+            sims[:, weak] = -1.0                     # 認不出來的臉不能拿來拉攏別的臉
+            for k, i in enumerate(chunk):
+                if pid[i] != 0:
+                    continue
+                row = sims[k]
+                nb = np.nonzero(row >= (thr if clear[i] else max(thr, facecheck.WEAK_JOIN)))[0]
+                if i in bans:                        # 不會歸到使用者說「不是」的人
+                    nb = nb[~np.isin(pid[nb], bans[i])]
+                if nb.size == 0:
+                    continue
+                nb_p = pid[nb]
+                has = nb_p != 0
+                if has.any():
+                    if nb.size > NEIGHBORS:          # 只看最像的幾張，避免照片多的人把別人吸過去
+                        top = np.argpartition(-row[nb], NEIGHBORS)[:NEIGHBORS]
+                        if has[top].any():
+                            nb, nb_p, has = nb[top], nb_p[top], has[top]
+                    ps, ws = nb_p[has], row[nb[has]]
+                    uniq, inv = np.unique(ps, return_inverse=True)
+                    pid[i] = uniq[np.bincount(inv, weights=ws).argmax()]
+                    changed += 1
+                elif core[i]:
+                    free = nb[~locked[nb]]
+                    if np.count_nonzero(core[free]) >= 1:
+                        pid[i] = next_tmp
+                        pid[free] = next_tmp
+                        next_tmp -= 1
+                        changed += 1 + free.size
+        if not changed:
+            break
+
+
+def _create_new(pid) -> int:
+    """暫時編的組 → 正式建立人物。"""
+    tmp = sorted({int(p) for p in pid if p < 0}, reverse=True)
+    for t in tmp:
+        pid[pid == t] = create_person(None)
+    return len(tmp)
+
+
+def _merge_similar(emb, pid, clear, bans: dict) -> int:
+    """自動合併高度相似的人物（兩個都有名字的不合併）。回傳合併了幾組。"""
+    persons, cen, cnt = _centroids(emb, np.where(clear, pid, 0))
+    if persons.size < 2:
+        return 0
+    named = _named()
+    rej = _rejects()
+    for a, b in learn.links():
+        rej |= {(a, b), (b, a)}
+    tally = Counter((int(pid[k]), int(p)) for k, b in bans.items() for p in b)
+    size_of = dict(zip(persons.tolist(), cnt.tolist()))
+    for (a, b), n in tally.items():              # 有不少臉被說過「不是 b」的群組，不自動併進 b
+        if a and a != b and n >= 0.2 * size_of.get(a, 1):
+            rej |= {(a, b), (b, a)}
+    pairs = []
+    for s in range(0, persons.size, 1024):
+        sims = cen[s:s + 1024] @ cen.T
+        ii, jj = np.nonzero(sims >= MERGE_SIM)
+        for a, b in zip(ii + s, jj):
+            if a < b:
+                pairs.append((float(sims[a - s, b]), int(a), int(b)))
+    pairs.sort(reverse=True)
+    merged = 0
+    parent = list(range(persons.size))
+    is_named = [int(p) in named for p in persons]
+    size = [int(x) for x in cnt]
+    for _, a, b in pairs:
+        ra, rb = find(parent, a), find(parent, b)
+        if ra == rb or (is_named[ra] and is_named[rb]):
+            continue
+        if (int(persons[ra]), int(persons[rb])) in rej or (int(persons[a]), int(persons[b])) in rej:
+            continue
+        if is_named[rb] or (not is_named[ra] and size[rb] > size[ra]):
+            ra, rb = rb, ra
+        parent[rb] = ra
+        size[ra] += size[rb]
+        merged += 1
+    for k in range(persons.size):
+        root = find(parent, k)
+        if root != k:
+            pid[pid == persons[k]] = persons[root]
+    return merged
 
 
 def cluster_pass() -> dict:
@@ -305,116 +391,12 @@ def cluster_pass() -> dict:
         if data is None:
             return {"assigned": 0, "new_persons": 0, "merged": 0}
         ids, emb, pid, locked, core, clear = data
-        weak = np.nonzero(~clear)[0]
         bans = {k: np.array(list(b)) for k, i in enumerate(ids) if (b := rules.banned(int(i)))}
         locked |= np.array([int(i) in rules.soft for i in ids])          # 有疑問的先問使用者，不歸到別處
-        thr = float(cfg.get("face_threshold") or 0.5)
         orig = pid.copy()
-        next_tmp = -1
-        chunk_n = 384
-        for _ in range(8):
-            un = np.nonzero((pid == 0) & ~locked)[0]
-            if un.size == 0:
-                break
-            changed = 0
-            for s in range(0, un.size, chunk_n):
-                chunk = un[s:s + chunk_n]
-                sims = emb[chunk] @ emb.T
-                sims[np.arange(chunk.size), chunk] = -1.0
-                sims[:, weak] = -1.0                     # 認不出來的臉不能拿來拉攏別的臉
-                for k, i in enumerate(chunk):
-                    if pid[i] != 0:
-                        continue
-                    row = sims[k]
-                    nb = np.nonzero(row >= (thr if clear[i] else max(thr, facecheck.WEAK_JOIN)))[0]
-                    if i in bans:                        # 不會歸到使用者說「不是」的人
-                        nb = nb[~np.isin(pid[nb], bans[i])]
-                    if nb.size == 0:
-                        continue
-                    nb_p = pid[nb]
-                    has = nb_p != 0
-                    if has.any():
-                        if nb.size > NEIGHBORS:          # 只看最像的幾張，避免照片多的人把別人吸過去
-                            top = np.argpartition(-row[nb], NEIGHBORS)[:NEIGHBORS]
-                            if has[top].any():
-                                nb, nb_p, has = nb[top], nb_p[top], has[top]
-                        ps, ws = nb_p[has], row[nb[has]]
-                        uniq, inv = np.unique(ps, return_inverse=True)
-                        pid[i] = uniq[np.bincount(inv, weights=ws).argmax()]
-                        changed += 1
-                    elif core[i]:
-                        free = nb[~locked[nb]]
-                        if np.count_nonzero(core[free]) >= 1:
-                            pid[i] = next_tmp
-                            pid[free] = next_tmp
-                            next_tmp -= 1
-                            changed += 1 + free.size
-            if not changed:
-                break
-
-        # 建立新人物
-        new_map: dict[int, int] = {}
-        tmp_ids = sorted({int(p) for p in pid if p < 0}, reverse=True)
-        if tmp_ids:
-            with db.wlock:
-                c = db.conn()
-                for t in tmp_ids:
-                    new_map[t] = c.execute("INSERT INTO persons(created) VALUES(?)", (time.time(),)).lastrowid
-                c.commit()
-            for t, real in new_map.items():
-                pid[pid == t] = real
-
-        # 自動合併
-        merged = 0
-        persons, cen, cnt = _centroids(emb, np.where(clear, pid, 0))
-        if persons.size > 1:
-            named = {r["id"] for r in db.q("SELECT id FROM persons WHERE name IS NOT NULL AND name != ''")}
-            rej = _rejects()
-            for a, b in learn.links():
-                rej |= {(a, b), (b, a)}
-            tally: dict[tuple[int, int], int] = {}
-            for k, b in bans.items():
-                for p in b:
-                    tally[int(pid[k]), int(p)] = tally.get((int(pid[k]), int(p)), 0) + 1
-            size_of = dict(zip(persons.tolist(), cnt.tolist()))
-            for (a, b), n in tally.items():              # 有不少臉被說過「不是 b」的群組，不自動併進 b
-                if a and a != b and n >= 0.2 * size_of.get(a, 1):
-                    rej |= {(a, b), (b, a)}
-            pairs = []
-            for s in range(0, persons.size, 1024):
-                sims = cen[s:s + 1024] @ cen.T
-                ii, jj = np.nonzero(sims >= MERGE_SIM)
-                for a, b in zip(ii + s, jj):
-                    if a < b:
-                        pairs.append((float(sims[a - s, b]), int(a), int(b)))
-            pairs.sort(reverse=True)
-            parent = list(range(persons.size))
-
-            def find(x: int) -> int:
-                while parent[x] != x:
-                    parent[x] = parent[parent[x]]
-                    x = parent[x]
-                return x
-
-            is_named = [int(p) in named for p in persons]
-            size = [int(x) for x in cnt]
-            for _, a, b in pairs:
-                ra, rb = find(a), find(b)
-                if ra == rb or (is_named[ra] and is_named[rb]):
-                    continue
-                if (int(persons[ra]), int(persons[rb])) in rej or (int(persons[a]), int(persons[b])) in rej:
-                    continue
-                if is_named[rb] or (not is_named[ra] and size[rb] > size[ra]):
-                    ra, rb = rb, ra
-                parent[rb] = ra
-                size[ra] += size[rb]
-                merged += 1
-            if merged:
-                for k in range(persons.size):
-                    root = find(k)
-                    if root != k:
-                        pid[pid == persons[k]] = persons[root]
-
+        _join(emb, pid, locked, core, clear, bans)
+        made = _create_new(pid)
+        merged = _merge_similar(emb, pid, clear, bans)
         diff = np.nonzero(pid != orig)[0]
         if diff.size:
             db.executemany("UPDATE faces SET person_id=? WHERE id=? AND locked=0 AND guess IS NULL",
@@ -422,8 +404,8 @@ def cluster_pass() -> dict:
         learned = learn.relearn(rules)
         follow.hints(rules)
         cleanup_persons()
-        stats = {"learned": learned["moved"], "unsure": learned["unsure"], "assigned": int(diff.size), "followed": followed, "new_persons": len(new_map), "merged": merged,
-                 "faces": int(ids.size), "seconds": round(time.time() - t0, 2)}
+        stats = {"learned": learned["moved"], "unsure": learned["unsure"], "assigned": int(diff.size), "followed": followed,
+                 "new_persons": made, "merged": merged, "faces": int(ids.size), "seconds": round(time.time() - t0, 2)}
         if diff.size or merged or followed:
             log.info("人物分群：%s", stats)
         return stats
@@ -437,8 +419,7 @@ def cleanup_persons() -> None:
 
 # ---------------------------------------------------------------- 人物操作
 def find_person_by_name(name: str) -> int | None:
-    r = db.q1("SELECT id FROM persons WHERE name = ? COLLATE NOCASE", (name,))
-    return r[0] if r else None
+    return db.val("SELECT id FROM persons WHERE name = ? COLLATE NOCASE", (name,))
 
 
 def create_person(name: str | None) -> int:
@@ -446,12 +427,9 @@ def create_person(name: str | None) -> int:
 
 
 def merge_persons(src_ids: list[int], dst_id: int) -> None:
-    src_ids = [s for s in src_ids if s != dst_id]
-    if not src_ids:
-        return
     with db.wlock:
         c = db.conn()
-        for s in src_ids:
+        for s in set(src_ids) - {dst_id}:
             c.execute("UPDATE faces SET person_id=? WHERE person_id=?", (dst_id, s))
             c.execute("DELETE FROM persons WHERE id=?", (s,))
             c.execute("DELETE FROM person_reject WHERE a=? OR b=?", (s, s))
@@ -479,23 +457,19 @@ def name_face(face_id: int, name: str) -> dict:
     if not f or not name:
         raise ValueError("找不到這張臉或名字是空的")
     with _cluster_lock:
-        target = find_person_by_name(name)
         cur = f["person_id"]
-        cur_named = bool(cur and db.val("SELECT name FROM persons WHERE id=?", (cur,)))
-        if cur and not cur_named:
-            # 這張臉所在的未命名群組整群命名
-            target = rename_person(cur, name)
+        if cur and not db.val("SELECT name FROM persons WHERE id=?", (cur,)):
+            target = rename_person(cur, name)              # 這張臉所在的未命名群組整群命名
         else:
-            if target is None:
-                target = create_person(name)
+            target = find_person_by_name(name) or create_person(name)
             assign_faces([face_id], target, learn_now=False)
         stats = cluster_pass()
     return {"person_id": target, "stats": stats}
 
 
 def _relearn() -> dict:
-    out = cluster_pass()
-    return {"moved": out.get("learned", 0) + out.get("assigned", 0) + out.get("followed", 0), "unsure": out.get("unsure", 0)}
+    out = Counter(cluster_pass())
+    return {"moved": out["learned"] + out["assigned"] + out["followed"], "unsure": out["unsure"]}
 
 
 def assign_faces(face_ids: list[int], person_id: int, learn_now: bool = True) -> dict:
@@ -552,16 +526,13 @@ def suggestions(person_id: int, limit: int = 18) -> list[dict]:
     if data is None:
         return []
     ids, emb, pid, locked, _, clear = data
-    locked = locked | ~clear
-    pid = np.where(np.isin(pid, [r[0] for r in db.q("SELECT id FROM persons WHERE nonhuman=1 AND id != ?", (person_id,))]),
-                   -1, pid)
+    pid = np.where(np.isin(pid, db.col("SELECT id FROM persons WHERE nonhuman=1 AND id != ?", (person_id,))), -1, pid)
     mine = pid == person_id
     if not mine.any():
         return []
-    cen = emb[mine].sum(0)
-    cen /= max(float(np.linalg.norm(cen)), 1e-6)
+    cen = unit(emb[mine].sum(0))
     rej = _rejects()
-    named = {r["id"] for r in db.q("SELECT id FROM persons WHERE name IS NOT NULL AND name != ''")}
+    named = _named()
     out: list[dict] = []
     persons, pcen, cnt = _centroids(emb, pid)
     if persons.size:
@@ -576,11 +547,11 @@ def suggestions(person_id: int, limit: int = 18) -> list[dict]:
             out.append({"type": "person", "id": p, "sim": round(s, 3), "count": int(cnt[k])})
             if len(out) >= limit:
                 break
-    loose = np.nonzero((pid == 0) & ~locked)[0]
+    loose = np.nonzero((pid == 0) & ~locked & clear)[0]
     if loose.size and len(out) < limit:
         # 與此人任一張臉的最高相似度
         best = (emb[loose] @ emb[mine].T).max(axis=1)
-        no = {r[0] for r in db.q("SELECT face_id FROM face_reject WHERE person_id=?", (person_id,))}
+        no = set(db.col("SELECT face_id FROM face_reject WHERE person_id=?", (person_id,)))
         for k in np.argsort(-best):
             s = float(best[k])
             if s < SUGGEST_SIM + 0.04:

@@ -370,9 +370,8 @@ def start_run(token: int, ids: list[int] | None, types: list[str] | None) -> int
             raise RuntimeError("正在整理資料夾，請等整理完成後再同步")
         if token != j.token:
             raise RuntimeError("比對結果已經更新，請重新整理頁面")
-        want = set(ids or ())
-        kinds = set(types or ())
-        todo = [i for i in j.items if not i["done"] and (i["n"] in want or i["type"] in kinds)]
+        want = {*(ids or ()), *(types or ())}
+        todo = [i for i in j.items if not i["done"] and (i["n"] in want or i["type"] in want)]
         if not todo:
             raise RuntimeError("沒有需要同步的檔案")
         j.run(todo)

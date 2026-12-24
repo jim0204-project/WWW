@@ -46,8 +46,8 @@ const ICONS = {
   power: '<path d="M12 3v9"/><path d="M6.500 6.500a8 8 0 1 0 11 0"/>',
 };
 
-export function icon(name, cls = '') {
-  return `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+export function icon(name) {
+  return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 }
 
 // 原生的 append / replaceChildren 會把 null 印成文字「null」，也不會攤平陣列；
@@ -82,8 +82,6 @@ export function h(tag, attrs, ...kids) {
   return el;
 }
 
-export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
 // ---------------- 目前使用者（照片庫）：每台裝置各自記住
 let savedLib = 0;
 try { savedLib = Number(localStorage.getItem('www.lib')) || 0; } catch { /* ignore */ }
@@ -96,7 +94,7 @@ export function switchLibrary(id) {
 }
 
 // ---------------- API
-export function qs(params) {
+function qs(params) {
   const u = new URLSearchParams();
   for (const [k, v] of Object.entries(params || {})) {
     if (v == null || v === '' || (Array.isArray(v) && !v.length)) continue;
@@ -153,6 +151,11 @@ export function placeName(p) {
   if (p.city && p.city !== p.region) parts.push(p.city);
   return parts.filter(Boolean).join(' ');
 }
+/** 電腦時間（秒）→「2026/12/24 19:05」；pad：月日補成兩位數，排在清單裡才會對齊 */
+export function fmtStamp(t, pad = false) {
+  const md = pad ? '2-digit' : 'numeric';
+  return new Date(t * 1000).toLocaleString('zh-TW', { year: 'numeric', month: md, day: md, hour: '2-digit', minute: '2-digit', hour12: false });
+}
 export const isMobile = () => matchMedia('(max-width: 860px)').matches;
 
 // ---------------- 提示與對話框
@@ -162,13 +165,17 @@ export function toast(msg, type = '', action = null) {
   document.getElementById('toast-root').append(t);
   setTimeout(() => t.remove(), action ? 15000 : type === 'err' ? 5000 : 2600);
 }
+/** 執行 fn，失敗時把原因顯示給使用者；回傳是否成功 */
+export async function attempt(fn) {
+  try { await fn(); return true; } catch (e) { toast(e.message, 'err'); return false; }
+}
 /** 確認 / 排除臉之後的訊息：另外自動帶到幾張，並可復原 */
 export function learnToast(r, msg) {
   const auto = [r.more ? `自動加入 ${num(r.more)} 張` : '', r.less ? `自動排除 ${num(r.less)} 張` : ''].filter(Boolean).join('、');
   document.querySelectorAll('#toast-root .toast button').forEach((b) => b.remove());   // 只有最近一次能復原
-  toast(auto ? `${msg}，相似的臉另外${auto}` : msg, 'ok', r.undo ? { label: '復原', onclick: async () => {
-    try { await post(`/api/faces/undo/${r.undo}`); toast('已復原', 'ok'); emit('people-changed', { undo: true }); } catch (e) { toast(e.message, 'err'); }
-  } } : null);
+  toast(auto ? `${msg}，相似的臉另外${auto}` : msg, 'ok', r.undo ? { label: '復原', onclick: () => attempt(async () => {
+    await post(`/api/faces/undo/${r.undo}`); toast('已復原', 'ok'); emit('people-changed', { undo: true });
+  }) } : null);
 }
 
 export function modal({ title, body, actions = [], wide = false, onClose }) {
@@ -206,11 +213,11 @@ export function confirmDialog(title, text, { ok = '確定', cls = 'primary' } = 
   });
 }
 
-export function promptDialog(title, { value = '', placeholder = '', hint = '', suggestions = [], ok = '確定', extra = null } = {}) {
+export function promptDialog(title, { value = '', placeholder = '', hint = '', suggestions = [], ok = '確定' } = {}) {
   return new Promise((resolve) => {
     const listId = `dl${Math.random().toString(36).slice(2)}`;
     const input = h('input', { class: 'input', value, placeholder, list: listId, autocomplete: 'off', enterkeyhint: 'done' });
-    const body = h('div', {}, extra, hint ? h('p', { class: 'sub', style: { margin: '0 0 8px' } }, hint) : null, input,
+    const body = h('div', {}, hint ? h('p', { class: 'sub', style: { margin: '0 0 8px' } }, hint) : null, input,
       h('datalist', { id: listId }, suggestions.map((s) => h('option', { value: s }))));
     const m = modal({
       title, body,
@@ -243,6 +250,37 @@ export function loadLeaflet() {
 export const TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
 export const TILE_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 
+// ---------------- 各頁共用的版面
+/** 標題列；sub：標題下方的說明，right：右邊的按鈕 */
+export const pageHead = (title, sub, ...right) => h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), title), sub), right);
+export const spinCard = (text) => h('div', { class: 'card row' }, h('div', { class: 'spinner' }), text);
+export const emptyBox = (ic, title, text) => h('div', { class: 'empty', html: `${icon(ic)}<h3>${title}</h3>${text ? `<div>${text}</div>` : ''}` });
+export const stat = (value, label, color) => h('div', { class: 'stat' }, h('b', color ? { style: { color: `var(--${color})` } } : {}, value), h('span', {}, label));
+export const progress = (percent) => h('div', { class: 'bar light' }, h('i', { style: { width: `${percent}%` } }));
+export const switchBox = (checked, onchange, label) => h('label', { class: 'switch' }, h('input', { type: 'checkbox', 'aria-label': label, checked, onchange: (e) => onchange(e.target.checked) }), h('i'));
+export const setRow = (title, text, ...right) => h('div', { class: 'setrow' }, h('div', { class: 'grow' }, h('b', {}, title), h('p', {}, text)), right);
+export const mosaic = (covers) => h('span', { class: `mosaic n${Math.min(4, covers.length)}` }, covers.map((id) => h('img', { src: `/thumb/${id}`, loading: 'lazy', alt: '' })));
+/** 在照片上框出臉的位置（x、y、w、h 都是 0～1） */
+export const boxStyle = (x, y, w, hh) => ({ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${hh * 100}%` });
+
+/** 分段切換鈕。options：[[值, 文字]…]；按下時呼叫 pick(值) */
+export function segmented(options, value, pick) {
+  const buttons = options.map(([v, t]) => h('button', { class: v === value ? 'on' : '', onclick: () => {
+    buttons.forEach((b, i) => b.classList.toggle('on', options[i][0] === v)); pick(v);
+  } }, t));
+  return h('div', { class: 'seg' }, buttons);
+}
+
+/** 人物頭像（人物清單、挑選人物共用） */
+export const personCard = (p, onclick, unnamed = h('span', { class: 'unnamed' }, '未命名'), attrs = {}) => h('div', { ...attrs, class: `person ${p.name ? 'named' : ''} ${attrs.class || ''}`, onclick },
+  h('img', { class: 'avatar', src: `/face/${p.cover}`, loading: 'lazy', alt: '' }), p.name ? h('b', {}, p.name) : unnamed, h('small', {}, `${num(p.count)} 張`));
+
+/** 點選取：按住 Shift 選取從上次點的那個到這個的一整段。ids：畫面上的順序 */
+export function rangeSelect(sel, ids, i, last, shift) {
+  const add = !sel.has(ids[i]), [a, b] = shift && last >= 0 ? [Math.min(last, i), Math.max(last, i)] : [i, i];
+  for (const id of ids.slice(a, b + 1)) add ? sel.add(id) : sel.delete(id);
+}
+
 // 凍結在頂端的區塊（標題、常用按鈕、篩選列）：往下捲也一直看得到
 export function frozen(...els) {
   const el = h('div', { class: 'frozen' }, ...els);
@@ -253,7 +291,8 @@ export function frozen(...els) {
 // 詢問拍攝日期；回傳 "YYYY-MM-DDTHH:MM"，取消回傳 null
 export function askDate(count, now = '') {
   return new Promise((resolve) => {
-    const day = h('input', { class: 'input', type: 'date', value: now.slice(0, 10) }), time = h('input', { class: 'input', type: 'time', value: count === 1 ? now.slice(11, 16) : '' });
+    const day = h('input', { class: 'input', type: 'date', value: now.slice(0, 10) });
+    const time = h('input', { class: 'input', type: 'time', value: count === 1 ? now.slice(11, 16) : '' });
     modal({
       title: count === 1 ? '修改拍攝日期' : `修改 ${num(count)} 張的拍攝日期`,
       body: h('div', {}, h('div', { class: 'row' }, h('div', { class: 'grow' }, day), h('div', { class: 'grow' }, time)),

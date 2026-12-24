@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.request
 import zipfile
-from pathlib import Path
+from contextlib import suppress
 
 import numpy as np
 
@@ -93,8 +93,8 @@ _JP = str.maketrans({
     "蔵": "藏", "郷": "鄉", "帯": "帶", "軽": "輕", "縄": "繩", "与": "與", "対": "對", "壱": "壹",
     "総": "總", "亀": "龜", "来": "來", "気": "氣", "仏": "佛", "楽": "樂", "薬": "藥", "条": "條",
     "売": "賣", "両": "兩", "桧": "檜", "会": "會", "学": "學", "万": "萬", "湾": "灣", "浅": "淺",
-    "厳": "嚴", "霊": "靈", "弥": "彌", "児": "兒", "静": "靜", "鶏": "雞", "麦": "麥", 
-    "獣": "獸", "嶋": "島", "荘": "莊", "蛍": "螢", "単": "單", "団": "團", "図": "圖", "岳": "岳",
+    "厳": "嚴", "霊": "靈", "弥": "彌", "児": "兒", "静": "靜", "鶏": "雞", "麦": "麥",
+    "獣": "獸", "嶋": "島", "荘": "莊", "蛍": "螢", "単": "單", "団": "團", "図": "圖", 
     "実": "實", "宝": "寶", "専": "專", "従": "從", "戸": "戶", "斉": "齊", "昼": "晝", "晩": "晚",
     "横": "橫", "歯": "齒", "歳": "歲", "満": "滿", "焼": "燒", "犠": "犧", "猟": "獵", "画": "畫",
     "発": "發", "砕": "碎", "禅": "禪", "竃": "竈", "糸": "絲", "継": "繼",
@@ -144,11 +144,8 @@ def _pick_han(alts: str, suffix: str = "") -> str | None:
         return None
     trad = [a for a in cands if _big5_ok(a)]
     pool = trad or cands
-    if suffix:
-        for a in pool:
-            if a[-1] in suffix:
-                return a
-    return pool[0] if trad else _opencc("s2tw", pool[0])
+    named = next((a for a in pool if a[-1] in suffix), None)
+    return named or (pool[0] if trad else _opencc("s2tw", pool[0]))
 
 
 def _unit(lat, lon) -> np.ndarray:
@@ -175,13 +172,11 @@ class Geocoder:
         self._pending: set[str] = set()
         self._state: dict[str, dict] = {}
         self._cache: dict[tuple[int, int], dict | None] = {}
-        self.installing: str | None = None
 
     # ------------------------------------------------------------ 基礎資料
     def _build_base(self):
         lats, lons, idx, pop = [], [], [], []
-        labels: list[tuple[str, str, str]] = []
-        label_ix: dict[tuple[str, str, str], int] = {}
+        labels: dict[tuple[str, str, str], int] = {}          # 名稱 → 第幾個
         admin1 = self._admin1_names()
         cities = GEO / "cities1000.txt"
         if not cities.exists():
@@ -192,11 +187,7 @@ class Geocoder:
                 if len(r) < 15:
                     continue
                 cc = r[8]
-                lab = (cc, admin1.get(f"{cc}.{r[10]}", ""), _pick_han(r[3]) or r[1])
-                i = label_ix.get(lab)
-                if i is None:
-                    i = label_ix[lab] = len(labels)
-                    labels.append(lab)
+                i = labels.setdefault((cc, admin1.get(f"{cc}.{r[10]}", ""), _pick_han(r[3]) or r[1]), len(labels))
                 try:
                     la, lo = float(r[4]), float(r[5])
                 except ValueError:
@@ -205,7 +196,7 @@ class Geocoder:
                 lons.append(lo)
                 idx.append(i)
                 pop.append(int(r[14]) if r[14].isdigit() else 0)
-        return _unit(lats, lons), np.array(idx, dtype=np.int32), labels, np.array(pop, dtype=np.int64)
+        return _unit(lats, lons), np.array(idx, dtype=np.int32), list(labels), np.array(pop, dtype=np.int64)
 
     def _admin1_names(self) -> dict[str, str]:
         out: dict[str, str] = {}
@@ -242,27 +233,22 @@ class Geocoder:
             cache = GEO / "places.cache.pkl"
             srcs = [GEO / "cities1000.txt", GEO / "admin1CodesASCII.txt"]
             stamp = ("base2", PACK_VERSION) + tuple(int(p.stat().st_mtime) if p.exists() else 0 for p in srcs)
-            loaded = False
+            keys = ("vec", "idx", "labels", "pop")
             try:
-                if cache.exists():
-                    with open(cache, "rb") as f:
-                        obj = pickle.load(f)
-                    if obj.get("stamp") == stamp:
-                        self._vec, self._idx, self._labels = obj["vec"], obj["idx"], obj["labels"]
-                        self._pop = obj["pop"]
-                        loaded = True
+                with open(cache, "rb") as f:
+                    base = pickle.load(f)
             except Exception:  # noqa: BLE001
-                loaded = False
-            if not loaded:
+                base = {}
+            if base.get("stamp") != stamp:
                 try:
-                    self._vec, self._idx, self._labels, self._pop = self._build_base()
+                    base = {"stamp": stamp, **dict(zip(keys, self._build_base()))}
                     with open(cache, "wb") as f:
-                        pickle.dump({"stamp": stamp, "vec": self._vec, "idx": self._idx,
-                                     "labels": self._labels, "pop": self._pop}, f, protocol=4)
-                    log.info("基礎地名索引建立完成：%d 個點", len(self._idx))
+                        pickle.dump(base, f, protocol=4)
+                    log.info("基礎地名索引建立完成：%d 個點", len(base["idx"]))
                 except Exception as e:  # noqa: BLE001
                     log.warning("地名資料無法載入：%s", e)
                     return False
+            self._vec, self._idx, self._labels, self._pop = (base[k] for k in keys)
             self._load_countries()
             try:
                 self._state = json.loads((PACKS / "_state.json").read_text(encoding="utf-8"))
@@ -342,15 +328,9 @@ class Geocoder:
                 a = line.rstrip("\n").split("\t")
                 if len(a) < 8 or a[1] not in wanted:
                     continue
-                lang = a[2]
-                prio = _LANG_PRIO.get(lang)
-                if prio is None:
-                    if lang == "ja" and cc == "JP":
-                        prio = 6
-                    else:
-                        continue
-                name = a[3].strip()
-                if not _has_han(name) or len(name) > 14:
+                lang, name = a[2], a[3].strip()
+                prio = 6 if lang == "ja" and cc == "JP" else _LANG_PRIO.get(lang)
+                if prio is None or not _has_han(name) or len(name) > 14:
                     continue
                 if lang == "zh" and not _big5_ok(name):
                     prio = 4                       # 沒標明的 zh 且含簡體字
@@ -385,37 +365,30 @@ class Geocoder:
             return zh(gid) or _pick_han(alts) or name
 
         names: dict[tuple, str] = {}
-        labels: list[tuple[str, str]] = []
-        label_ix: dict[tuple[str, str], int] = {}
+        labels: dict[tuple[str, str], int] = {}               # 名稱 → 第幾個
         lats, lons, idx = [], [], []
         for lat, lon, rk, ck in pts:
-            if rk not in names:
-                names[rk] = adm_name(rk, rsuf) if rk else ""
-            if ck not in names:
-                names[ck] = adm_name(ck, csuf) if ck else ""
+            for k, suffix in ((rk, rsuf), (ck, csuf)):
+                if k not in names:
+                    names[k] = adm_name(k, suffix) if k else ""
             lab = (names[rk], names[ck])
-            if not lab[0] and not lab[1]:
+            if not any(lab):
                 continue
-            i = label_ix.get(lab)
-            if i is None:
-                i = label_ix[lab] = len(labels)
-                labels.append(lab)
             lats.append(lat)
             lons.append(lon)
-            idx.append(i)
+            idx.append(labels.setdefault(lab, len(labels)))
         if not lats:
             raise ValueError(f"{cc} 的地名表沒有可用的資料")
         country = COUNTRY_ZH.get(cc) or (zh(country_gid, phrases=True) if country_gid else None) \
             or self._countries.get(cc, (cc, ""))[0]
         return {"v": PACK_VERSION, "cc": cc, "country": country, "vec": _unit(lats, lons),
-                "idx": np.array(idx, dtype=np.int32), "labels": labels, "built": time.time()}
+                "idx": np.array(idx, dtype=np.int32), "labels": list(labels), "built": time.time()}
 
     def install(self, cc: str) -> bool:
         """下載並安裝某個國家 / 地區的地名包。只會送出國家代碼。"""
         cc = cc.upper()
         if len(cc) != 2 or not cc.isalpha():
             return False
-        self.installing = cc
         try:
             if not self._countries:
                 self._load_countries(allow_download=True)
@@ -442,13 +415,10 @@ class Geocoder:
             self._state[cc] = {"failed_at": time.time(), "error": str(e)[:200]}
             return False
         finally:
-            self.installing = None
             with self._lock:
                 self._pending.discard(cc)
-            try:
+            with suppress(OSError):
                 (PACKS / "_state.json").write_text(json.dumps(self._state, ensure_ascii=False), encoding="utf-8")
-            except OSError:
-                pass
 
     def pending(self) -> list[str]:
         with self._lock:
@@ -456,15 +426,11 @@ class Geocoder:
 
     def installed(self) -> list[dict]:
         with self._lock:
-            return sorted(({"cc": p["cc"], "country": p["country"], "regions": len(p["labels"]),
-                            "points": int(len(p["idx"]))} for p in self._packs.values()),
-                          key=lambda x: x["cc"])
+            return [{"cc": cc, "country": p["country"], "regions": len(p["labels"]), "points": len(p["idx"])}
+                    for cc, p in sorted(self._packs.items())]
 
     def country_name(self, cc: str) -> str:
-        p = self._packs.get(cc)
-        if p and p.get("country"):
-            return p["country"]
-        return COUNTRY_ZH.get(cc) or self._countries.get(cc, (cc, ""))[0]
+        return self._packs.get(cc, {}).get("country") or COUNTRY_ZH.get(cc) or self._countries.get(cc, (cc, ""))[0]
 
     def _want(self, cc: str) -> None:
         if not cfg.get("geo_auto_download"):
@@ -475,25 +441,16 @@ class Geocoder:
         self._pending.add(cc)
 
     # ------------------------------------------------------------ 查詢
-    def _near_han(self, d: "np.ndarray", cc: str, km: float = 12.0, k: int = 256) -> str | None:
+    def _near_han(self, d: np.ndarray, cc: str, km: float = 12.0, k: int = 256) -> str | None:
         """在基礎資料裡找同一國、附近有中文名的城市；有多個時取人口最多的（避免挑到市內的小街區）。
         d 為各點與查詢點的內積。"""
-        k = min(k, d.shape[0] - 1)
-        if k <= 0:
-            return None
         cand = np.argpartition(-d, k)[:k]
-        lim = float(np.cos(km / 6371.0))
-        best, best_key = None, None
-        for c in cand:
-            if d[c] < lim:
-                continue
+        found = []
+        for c in cand[d[cand] >= float(np.cos(km / 6371.0))]:
             c_cc, _region, c_city = self._labels[int(self._idx[c])]
-            if c_cc != cc or not c_city or not _has_han(c_city):
-                continue
-            key = (int(self._pop[c]) if self._pop is not None else 0, float(d[c]))
-            if best_key is None or key > best_key:
-                best, best_key = c_city, key
-        return best
+            if c_cc == cc and _has_han(c_city):
+                found.append((int(self._pop[c]), float(d[c]), c_city))
+        return max(found)[2] if found else None
 
     def lookup(self, lat: float, lon: float) -> dict | None:
         if not self.ready and not self.load():
@@ -503,9 +460,14 @@ class Geocoder:
             if key in self._cache:
                 return self._cache[key]
         v = _unit(lat, lon)
-        d = self._vec @ v
-        i = int(np.argmax(d))
-        dist = float(np.arccos(np.clip(d[i], -1.0, 1.0)) * 6371.0)
+
+        def nearest(vec: np.ndarray) -> tuple[np.ndarray, int, float]:
+            """(與每個點的內積, 最近的是第幾個, 幾公里)"""
+            d = vec @ v
+            i = int(np.argmax(d))
+            return d, i, float(np.arccos(np.clip(d[i], -1.0, 1.0)) * 6371.0)
+
+        d, i, dist = nearest(self._vec)
         cc, region, city = self._labels[int(self._idx[i])]
         # 偏遠地區（沙漠、高原、山區）離最近的城鎮可能很遠：
         #   80 公里內 → 顯示城鎮；500 公里內 → 只顯示國家與省 / 州；更遠（外海）→ 不標地名。
@@ -520,20 +482,17 @@ class Geocoder:
                 with self._lock:
                     self._want(cc)
             else:
-                pd = pack["vec"] @ v
-                j = int(np.argmax(pd))
-                pdist = float(np.arccos(np.clip(pd[j], -1.0, 1.0)) * 6371.0)
+                _, j, pdist = nearest(pack["vec"])
                 if pdist <= 80:
                     pr, pc = pack["labels"][int(pack["idx"][j])]
                     # 地名包的城鎮沒有中文名、而基礎資料有 → 用中文的那個
-                    if pc and not _has_han(pc) and city and _has_han(city):
+                    if pc and not _has_han(pc) and _has_han(city):
                         pc = city
                     region, city = pr or region, pc or city
             # 城鎮名還是外文（例如義大利的行政區全名）→ 改用 12 公里內有中文名、人口最多的城市，例如「羅馬」
             if city and not _has_han(city):
                 city = self._near_han(d, cc) or city
-            res = {"cc": cc, "country": self.country_name(cc), "region": region or "", "city": city or "",
-                   "dist_km": dist}
+            res = {"cc": cc, "country": self.country_name(cc), "region": region, "city": city, "dist_km": dist}
         with self._lock:
             if len(self._cache) > 200_000:
                 self._cache.clear()

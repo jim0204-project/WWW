@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 from .config import APP_NAME, HOST, NO_WINDOW, PORT, ROOT, WEB, cfg, find_tailscale, run
 
@@ -27,20 +28,22 @@ def local_url() -> str:
     return f"http://{HOST}:{PORT}"
 
 
+def _ask(*args: str) -> dict:
+    r = run([find_tailscale(), *args, "--json"], timeout=10)
+    return json.loads(r.stdout.decode("utf-8", "ignore") or "{}") or {}
+
+
 def tailscale_status(force: bool = False) -> dict:
     if not force and _cache["data"] is not None and time.time() - _cache["ts"] < 30:
         return _cache["data"]
     out = {"installed": False, "running": False, "ip": None, "dns": None}
-    exe = find_tailscale()
-    if exe:
+    if find_tailscale():
         out["installed"] = True
         try:
-            r = run([exe, "status", "--json"], timeout=10)
-            d = json.loads(r.stdout.decode("utf-8", "ignore") or "{}")
+            d = _ask("status")
             me = d.get("Self") or {}
             out["running"] = d.get("BackendState") == "Running"
-            ips = me.get("TailscaleIPs") or []
-            out["ip"] = next((i for i in ips if "." in i), None)
+            out["ip"] = next((i for i in me.get("TailscaleIPs") or [] if "." in i), None)
             out["dns"] = (me.get("DNSName") or "").rstrip(".") or None
         except Exception as e:  # noqa: BLE001
             log.warning("tailscale status 失敗：%s", e)
@@ -49,12 +52,8 @@ def tailscale_status(force: bool = False) -> dict:
 
 
 def _serve_config() -> dict:
-    exe = find_tailscale()
-    if not exe:
-        return {}
     try:
-        r = run([exe, "serve", "status", "--json"], timeout=10)
-        return json.loads(r.stdout.decode("utf-8", "ignore") or "{}") or {}
+        return _ask("serve", "status")
     except Exception:  # noqa: BLE001
         return {}
 
@@ -65,44 +64,39 @@ def serve_active(st: dict | None = None) -> bool:
         return False
     web = (_serve_config().get("Web") or {}).get(f"{st['dns']}:{PORT}") or {}
     proxy = ((web.get("Handlers") or {}).get("/") or {}).get("Proxy", "")
-    return proxy.endswith(f"127.0.0.1:{PORT}") or proxy.endswith(f"localhost:{PORT}")
+    return proxy.endswith((f"127.0.0.1:{PORT}", f"localhost:{PORT}"))
 
 
 def ensure_serve() -> bool:
     """確保 tailscale serve 已把 https://<dns>:8088 轉到本機（只在缺少時設定一次）。"""
     global serve_error
-    if not cfg.get("remote_enabled"):
-        serve_error = None
-        return False
+    serve_error = _start_serve() if cfg.get("remote_enabled") else None
+    return bool(cfg.get("remote_enabled")) and serve_error is None
+
+
+def _start_serve() -> str | None:
+    """回傳錯誤訊息；成功則是 None。"""
     st = tailscale_status(force=True)
     if not st["installed"]:
-        serve_error = "這台電腦沒有安裝 Tailscale"
-        return False
+        return "這台電腦沒有安裝 Tailscale"
     if not st["running"] or not st["dns"]:
-        serve_error = "Tailscale 尚未連線"
-        return False
+        return "Tailscale 尚未連線"
     if serve_active(st):
-        serve_error = None
-        return True
-    cfg_now = _serve_config()
-    if str(PORT) in (cfg_now.get("TCP") or {}):
-        serve_error = f"Tailscale Serve 的 {PORT} 埠已被其他服務使用"
-        return False
+        return None
+    if str(PORT) in (_serve_config().get("TCP") or {}):
+        return f"Tailscale Serve 的 {PORT} 埠已被其他服務使用"
     try:
         r = run([find_tailscale(), "serve", "--bg", f"--https={PORT}", f"http://127.0.0.1:{PORT}"], timeout=25)
         if r.returncode != 0:
             raise RuntimeError((r.stderr or r.stdout).decode("utf-8", "ignore").strip()[-300:])
     except subprocess.TimeoutExpired:
-        serve_error = "Tailscale Serve 設定逾時（tailnet 可能尚未啟用 HTTPS 憑證）"
-        return False
+        return "Tailscale Serve 設定逾時（tailnet 可能尚未啟用 HTTPS 憑證）"
     except Exception as e:  # noqa: BLE001
-        serve_error = f"Tailscale Serve 設定失敗：{e}"
-        return False
-    ok = serve_active(st)
-    serve_error = None if ok else "Tailscale Serve 設定後仍未生效"
-    if ok:
-        log.info("Tailscale Serve 已啟用：%s", remote_url())
-    return ok
+        return f"Tailscale Serve 設定失敗：{e}"
+    if not serve_active(st):
+        return "Tailscale Serve 設定後仍未生效"
+    log.info("Tailscale Serve 已啟用：%s", remote_url())
+    return None
 
 
 def stop_serve() -> bool:
@@ -145,16 +139,14 @@ def quit_soon(restart: bool = False) -> None:
 
 
 def remote_url() -> str | None:
-    st = tailscale_status()
-    if st.get("dns"):
-        return f"https://{st['dns']}:{PORT}"
-    return None
+    dns = tailscale_status()["dns"]
+    return f"https://{dns}:{PORT}" if dns else None
 
 
 def info() -> dict:
     st = tailscale_status()
-    return {"enabled": bool(cfg.get("remote_enabled")), "port": PORT, "local": local_url(), "remote": remote_url() if st["running"] else None,
-            "tailscale": st, "serve_ok": serve_active(st) if st["running"] else False, "error": serve_error}
+    return {"enabled": bool(cfg.get("remote_enabled")), "port": PORT, "local": local_url(), "remote": st["running"] and remote_url() or None,
+            "tailscale": st, "serve_ok": st["running"] and serve_active(st), "error": serve_error}
 
 
 def qr_png(text: str) -> bytes:
@@ -216,12 +208,11 @@ def autostart_enabled() -> bool:
 
 
 def set_autostart(on: bool) -> bool:
-    lnk = _startup_lnk()
+    lnk = Path(_startup_lnk())
     if on:
-        return make_shortcut(lnk)
+        return make_shortcut(str(lnk))
     try:
-        if os.path.exists(lnk):
-            os.remove(lnk)
+        lnk.unlink(missing_ok=True)
         return True
     except OSError:
         return False

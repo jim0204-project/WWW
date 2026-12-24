@@ -16,6 +16,7 @@ import numpy as np
 
 from . import db, facecheck, learn
 from .config import current_lib
+from .vec import units
 
 log = logging.getLogger("www.follow")
 
@@ -44,9 +45,8 @@ class Rules:
 
 
 def _rejected() -> list[tuple[int, int]]:
-    out = {(r[0], r[1]) for r in db.q("SELECT face_id, person_id FROM face_reject")}
-    out |= {(-r["b"], r["a"]) for r in db.q("SELECT a, b FROM person_reject WHERE b < 0")}   # 舊版：建議列按「不是」
-    return sorted(out)
+    return sorted(tuple(r) for r in db.q("SELECT face_id, person_id FROM face_reject UNION "
+                                         "SELECT -b, a FROM person_reject WHERE b < 0"))       # 後者是舊版：建議列按「不是」
 
 
 def rules() -> Rules:
@@ -64,9 +64,9 @@ def rules() -> Rules:
     neg = [(at[f], p) for f, p in rej if f in at and rows[at[f]]["ok"]]
     if not pos and not neg:
         return out
-    x = learn._emb(rows)
+    x = units(rows)
     media = np.array([r["media_id"] for r in rows])
-    named = {r[0] for r in db.q("SELECT id FROM persons WHERE name != ''")}
+    named = set(db.col("SELECT id FROM persons WHERE name != ''"))
     people = sorted({p for _, p in pos} | {p for _, p in neg})
 
     key = (len(rows), rows[-1]["id"], hash((tuple(pos), tuple(neg), tuple(r["id"] for r in rows))))
@@ -103,13 +103,12 @@ def rules() -> Rules:
     other[n, top] = -1.0
     rival = np.maximum(other.max(1), no[n, top])
     who = np.array([r["person_id"] or 0 for r in rows])
-    hand = np.array([bool(r["manual"]) for r in rows])
-    ok = np.array([bool(r["ok"]) for r in rows])
+    hand, ok = (np.array([bool(r[k]) for r in rows]) for k in ("manual", "ok"))
     ppl = np.array(people)
     need = np.where(ok & ((who == 0) | (who == ppl[top])), join, same)
     link = _links()
     # 使用者按過「復原拆分」的人物：只動親手標記的臉，不自動帶走其他的
-    keep = {int(r[0].split(":")[1]) for r in db.q("SELECT key FROM kv WHERE key LIKE 'no_split:%'")}
+    keep = {int(k.split(":")[1]) for k in db.col("SELECT key FROM kv WHERE key LIKE 'no_split:%'")}
     for k in np.nonzero(~hand & (s >= min(join, ASK)) & (s >= rival + MARGIN))[0]:
         p = int(ppl[top[k]])
         now = who[k] or rows[k]["guess"] or 0
@@ -126,7 +125,7 @@ def rules() -> Rules:
         if p in keep and p not in link:
             strong[mine] = soft[mine] = False
         cap = max(50, MAX_SHIFT * int(mine.sum()))
-        if int((soft & mine).sum()) + int((strong & mine).sum()) > cap:
+        if int(((soft | strong) & mine).sum()) > cap:
             soft[mine] = False
         if p not in link:
             grown = _grow(x, strong & ok, mine, ~hand & ok & (mine | (who == 0)) & (yes[:, j] < ASK))
@@ -236,7 +235,7 @@ def hints(r: Rules) -> int:
     ref = np.array([k for k, f in enumerate(rows) if f["person_id"] is not None], dtype=int)
     want: dict[int, tuple[int, float]] = {}
     if free and ref.size:
-        x = learn._emb(rows)
+        x = units(rows)
         who = np.array([rows[k]["person_id"] for k in ref])
         media = np.array([rows[k]["media_id"] for k in ref])
         people = np.unique(who)
@@ -265,11 +264,8 @@ def hints(r: Rules) -> int:
     return len(want)
 
 
-UNSURE = "(guess IN ({0}) OR (hint IN ({0}) AND person_id IS NULL AND guess IS NULL))"
-
-
 def unsure_where(who: list[int]) -> str:
-    return UNSURE.format(",".join(str(int(p)) for p in who))
+    return "(guess IN ({0}) OR (hint IN ({0}) AND person_id IS NULL AND guess IS NULL))".format(",".join(str(int(p)) for p in who))
 
 
 # ---------------------------------------------------------------- 復原
@@ -331,13 +327,12 @@ def undo(token: int) -> int:
         back = [(*b, i) for i, (b, a) in u["faces"].items() if i in now and now[i][:4] == a[:4]]
         for t in ("persons", "face_reject", "person_reject", "person_link", "pair_model", "kv"):
             old, new = u["before"][t], u["after"][t]
-            cols = [r[1] for r in c.execute(f"PRAGMA table_info({t})")]
-            keys = [r[1] for r in c.execute(f"PRAGMA table_info({t})") if r[5]]
-            at = [cols.index(k) for k in keys]
+            info = c.execute(f"PRAGMA table_info({t})").fetchall()
+            cols, at = [r[1] for r in info], [k for k, r in enumerate(info) if r[5]]              # at：主鍵是哪幾欄
             if t != "persons":                             # 新增的人物留給清理程式，避免動到之後才掃描到的臉
-                c.executemany(f"DELETE FROM {t} WHERE " + " AND ".join(f"{k}=?" for k in keys),
+                c.executemany(f"DELETE FROM {t} WHERE " + " AND ".join(f"{cols[k]}=?" for k in at),
                               [tuple(r[k] for k in at) for r in new - old])
-            c.executemany(f"INSERT OR REPLACE INTO {t}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", list(old - new))
+            c.executemany(f"INSERT OR REPLACE INTO {t}({','.join(cols)}) VALUES({db.marks(cols)})", list(old - new))
         c.executemany("UPDATE faces SET person_id=?, guess=?, manual=?, locked=?, hint=?, hint_sim=? WHERE id=?", back)
         c.commit()
         _undo.pop(current_lib(), None)

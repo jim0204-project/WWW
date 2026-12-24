@@ -37,14 +37,11 @@ def parse_date(text: str) -> datetime | None:
     m = _EN.search(s)
     if m and m.group(1).lower() in _MON:
         y, mo, d = int(m.group(3)), _MON[m.group(1).lower()], int(m.group(2))
-        h, mi, sec = m.group(4, 5, 6)
-    else:
-        m = _NUM.search(s)
-        if not m:
-            return None
+    elif m := _NUM.search(s):
         y, mo, d = (int(x) for x in m.group(1, 2, 3))
-        h, mi, sec = m.group(4, 5, 6)
-    h = int(h)
+    else:
+        return None
+    h, mi, sec = (int(x or 0) for x in m.group(4, 5, 6))
     if _PM.search(s) and h < 12:
         h += 12
     elif _AM.search(s) and h == 12:
@@ -54,7 +51,7 @@ def parse_date(text: str) -> datetime | None:
     if z and z.group(1):
         off = timedelta(hours=int(z.group(2)), minutes=int(z.group(3))) * (1 if z.group(1) == "+" else -1)
     try:
-        t = datetime(y, mo, d, h, int(mi), int(sec or 0), tzinfo=timezone(off))
+        t = datetime(y, mo, d, h, mi, sec, tzinfo=timezone(off))
         if not 1971 <= t.year <= datetime.now().year + 1:
             return None
         return t.astimezone().replace(tzinfo=None)

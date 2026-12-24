@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
+from collections import Counter
 
 from . import db
-from .config import bind_lib, cfg, current_lib
-from .scanner import media_kind, scanner
+from .config import bind_lib, current_lib
+from .scanner import scanner
 
 log = logging.getLogger("www.organize")
 
@@ -40,7 +42,7 @@ _lock = threading.Lock()
 
 
 def _stem(taken_at: str) -> str:
-    return f"{taken_at[0:4]}_{taken_at[5:7]}_{taken_at[8:10]}_{taken_at[11:13]}_{taken_at[14:16]}"
+    return re.sub(r"[-: ]", "_", taken_at[:16])
 
 
 def build_plan(include_estimated: bool = True) -> dict:
@@ -79,9 +81,7 @@ def build_plan(include_estimated: bool = True) -> dict:
                 unchanged += 1
             else:
                 moves.append({"id": r["id"], "old": r["path"], "new": new})
-    by_year: dict[str, int] = {}
-    for r in rows:
-        by_year[r["taken_at"][0:4]] = by_year.get(r["taken_at"][0:4], 0) + 1
+    by_year = Counter(r["taken_at"][:4] for r in rows)
     return {"total": len(rows), "moves": moves, "unchanged": unchanged, "estimated": estimated,
             "skipped": skipped, "folders": len({m["new"].rsplit("/", 1)[0] for m in moves}),
             "by_year": sorted(by_year.items(), reverse=True)}
@@ -89,10 +89,8 @@ def build_plan(include_estimated: bool = True) -> dict:
 
 def preview(include_estimated: bool = True) -> dict:
     plan = build_plan(include_estimated)
-    out = {k: v for k, v in plan.items() if k != "moves"}
-    out["to_move"] = len(plan["moves"])
-    out["samples"] = plan["moves"][:300]
-    return out
+    moves = plan.pop("moves")
+    return {**plan, "to_move": len(moves), "samples": moves[:300]}
 
 
 def _same(a: str, b: str) -> bool:
@@ -132,89 +130,18 @@ def _prune_dirs(root: str, dirs: set[str]) -> int:
     return removed
 
 
-def _run_apply(include_estimated: bool) -> None:
-    root_p = scanner.root()
-    if root_p is None:
-        st().update(running=False, errors=["找不到照片資料夾"], finished_at=time.time())
-        return
-    root = str(root_p)
+def _run(fn, *args) -> None:
+    """執行整理或復原，期間不讓別人動照片資料夾；fn 回傳摘要，錯誤訊息放進 errors。"""
     errors: list[str] = []
-    moved = 0
-    batch = time.strftime("%Y%m%d_%H%M%S")
     try:
+        root = scanner.root()
+        if root is None:
+            errors.append("找不到照片資料夾")
+            return
         with scanner.lib_lock:
-            plan = build_plan(include_estimated)
-            pending = [dict(m, cur=m["old"]) for m in plan["moves"]]
-            st().update(total=len(pending), done=0)
-            src_lower = {m["cur"].lower() for m in pending}
-            taken = {m["new"].lower() for m in pending}
-            src_dirs = {os.path.dirname(m["old"]) for m in pending if "/" in m["old"]}
-            c = db.conn()
-
-            def commit_move(m: dict, dst_rel: str) -> None:
-                with db.wlock:
-                    c.execute("UPDATE media SET path=?, name=?, ext=? WHERE id=?",
-                              (dst_rel, os.path.basename(dst_rel), os.path.splitext(dst_rel)[1].lower(), m["id"]))
-                    c.execute("INSERT INTO organize_log(batch, media_id, old_path, new_path, ts) VALUES(?,?,?,?,?)",
-                              (batch, m["id"], m["old"], dst_rel, time.time()))
-                    c.commit()
-
-            while pending:
-                progress = False
-                for m in list(pending):
-                    src = os.path.join(root, m["cur"])
-                    if not os.path.exists(src):
-                        errors.append(f"找不到檔案：{m['cur']}")
-                        pending.remove(m)
-                        src_lower.discard(m["cur"].lower())
-                        progress = True
-                        continue
-                    dst = os.path.join(root, m["new"])
-                    if os.path.exists(dst) and not _same(src, dst):
-                        if m["new"].lower() in src_lower:
-                            continue                    # 目標還被另一個待搬的檔案佔著，稍後再試
-                        taken.discard(m["new"].lower())
-                        m["new"] = _free_name(root, m["new"], taken)
-                        taken.add(m["new"].lower())
-                        dst = os.path.join(root, m["new"])
-                    try:
-                        os.makedirs(os.path.dirname(dst), exist_ok=True)
-                        os.rename(src, dst)
-                    except OSError as e:
-                        errors.append(f"{m['cur']}：{e.strerror or e}")
-                        pending.remove(m)
-                        src_lower.discard(m["cur"].lower())
-                        progress = True
-                        continue
-                    commit_move(m, m["new"])
-                    src_lower.discard(m["cur"].lower())
-                    pending.remove(m)
-                    moved += 1
-                    progress = True
-                    st()["done"] = moved
-                if pending and not progress:
-                    # 互相佔用彼此目標的循環：先把其中一個移到暫存資料夾
-                    m = pending[0]
-                    tmp_rel = f"{TMP_DIR}/{m['id']}{os.path.splitext(m['cur'])[1]}"
-                    try:
-                        os.makedirs(os.path.join(root, TMP_DIR), exist_ok=True)
-                        os.rename(os.path.join(root, m["cur"]), os.path.join(root, tmp_rel))
-                        with db.wlock:
-                            c.execute("UPDATE media SET path=? WHERE id=?", (tmp_rel, m["id"]))
-                            c.commit()
-                        src_lower.discard(m["cur"].lower())
-                        m["cur"] = tmp_rel
-                        src_lower.add(tmp_rel.lower())
-                    except OSError as e:
-                        errors.append(f"{m['cur']}：{e.strerror or e}")
-                        pending.remove(m)
-                        src_lower.discard(m["cur"].lower())
-            src_dirs.add(TMP_DIR)
-            removed = _prune_dirs(root, src_dirs)
-        summary = {"batch": batch, "moved": moved, "failed": len(errors), "removed_dirs": removed,
-                   "unchanged": plan["unchanged"], "skipped": plan["skipped"]}
-        log.info("整理完成：%s", summary)
-        st().update(summary=summary)
+            summary = fn(str(root), errors, *args)
+        st().update(summary={**summary, "failed": len(errors)})
+        log.info("整理／復原完成：%s", st()["summary"])
     except Exception as e:  # noqa: BLE001
         log.exception("organize failed")
         errors.append(f"發生錯誤：{e}")
@@ -223,60 +150,91 @@ def _run_apply(include_estimated: bool) -> None:
         scanner.request()
 
 
-def _run_undo(batch: str) -> None:
-    root_p = scanner.root()
-    if root_p is None:
-        st().update(running=False, errors=["找不到照片資料夾"], finished_at=time.time())
-        return
-    root = str(root_p)
-    errors: list[str] = []
+def _apply(root: str, errors: list[str], include_estimated: bool) -> dict:
+    batch = time.strftime("%Y%m%d_%H%M%S")
+    plan = build_plan(include_estimated)
+    pending = [dict(m, cur=m["old"]) for m in plan["moves"]]
+    st().update(total=len(pending), done=0)
+    waiting = {m["cur"].lower() for m in pending}          # 還沒搬走的檔案佔著的位置
+    taken = {m["new"].lower() for m in pending}
+    moved = 0
+
+    def move(m: dict, to: str) -> bool:
+        """搬到 to；失敗就記下原因並放棄這個檔案。"""
+        waiting.discard(m["cur"].lower())
+        try:
+            os.makedirs(os.path.dirname(os.path.join(root, to)), exist_ok=True)
+            os.rename(os.path.join(root, m["cur"]), os.path.join(root, to))
+            return True
+        except OSError as e:
+            errors.append(f"{m['cur']}：{e.strerror or e}")
+            pending.remove(m)
+            return False
+
+    while pending:
+        progress = False
+        for m in list(pending):
+            src, dst = os.path.join(root, m["cur"]), os.path.join(root, m["new"])
+            if not os.path.exists(src):
+                errors.append(f"找不到檔案：{m['cur']}")
+                pending.remove(m)
+                waiting.discard(m["cur"].lower())
+                progress = True
+                continue
+            if os.path.exists(dst) and not _same(src, dst):
+                if m["new"].lower() in waiting:
+                    continue                               # 目標還被另一個待搬的檔案佔著，稍後再試
+                taken.discard(m["new"].lower())
+                m["new"] = _free_name(root, m["new"], taken)
+                taken.add(m["new"].lower())
+            progress = True
+            if move(m, m["new"]):
+                db.relocate(m["id"], m["new"], ("INSERT INTO organize_log(batch, media_id, old_path, new_path, ts) VALUES(?,?,?,?,?)",
+                                                (batch, m["id"], m["old"], m["new"], time.time())))
+                pending.remove(m)
+                moved += 1
+                st()["done"] = moved
+        if pending and not progress:                       # 互相佔用彼此目標的循環：先把其中一個移到暫存資料夾
+            m = pending[0]
+            tmp = f"{TMP_DIR}/{m['id']}{os.path.splitext(m['cur'])[1]}"
+            if move(m, tmp):
+                db.execute("UPDATE media SET path=? WHERE id=?", (tmp, m["id"]))
+                m["cur"] = tmp
+                waiting.add(tmp.lower())
+    removed = _prune_dirs(root, {os.path.dirname(m["old"]) for m in plan["moves"] if "/" in m["old"]} | {TMP_DIR})
+    return {"batch": batch, "moved": moved, "removed_dirs": removed, "unchanged": plan["unchanged"], "skipped": plan["skipped"]}
+
+
+def _undo(root: str, errors: list[str], batch: str) -> dict:
+    pending = db.q("SELECT id, media_id, old_path, new_path FROM organize_log WHERE batch=? AND undone=0 ORDER BY id DESC", (batch,))
+    st().update(total=len(pending), done=0)
+    dirs = {os.path.dirname(r["new_path"]) for r in pending}
     restored = 0
-    try:
-        with scanner.lib_lock:
-            rows = db.q("SELECT id, media_id, old_path, new_path FROM organize_log WHERE batch=? AND undone=0 "
-                        "ORDER BY id DESC", (batch,))
-            st().update(total=len(rows), done=0)
-            pending = [dict(r) for r in rows]
-            dirs = {os.path.dirname(r["new_path"]) for r in pending}
-            c = db.conn()
-            for _ in range(3):                          # 多跑幾輪以處理互相佔用的情況
-                rest = []
-                for r in pending:
-                    src, dst = os.path.join(root, r["new_path"]), os.path.join(root, r["old_path"])
-                    if not os.path.exists(src):
-                        errors.append(f"找不到檔案：{r['new_path']}")
-                        continue
-                    if os.path.exists(dst) and not _same(src, dst):
-                        rest.append(r)
-                        continue
-                    try:
-                        os.makedirs(os.path.dirname(dst) or root, exist_ok=True)
-                        os.rename(src, dst)
-                    except OSError as e:
-                        errors.append(f"{r['new_path']}：{e.strerror or e}")
-                        continue
-                    with db.wlock:
-                        c.execute("UPDATE media SET path=?, name=?, ext=? WHERE id=?",
-                                  (r["old_path"], os.path.basename(r["old_path"]),
-                                   os.path.splitext(r["old_path"])[1].lower(), r["media_id"]))
-                        c.execute("UPDATE organize_log SET undone=1 WHERE id=?", (r["id"],))
-                        c.commit()
-                    restored += 1
-                    st()["done"] = restored
-                if not rest or len(rest) == len(pending):
-                    for r in rest:
-                        errors.append(f"原位置已有其他檔案：{r['old_path']}")
-                    break
-                pending = rest
-            _prune_dirs(root, dirs)
-        st().update(summary={"batch": batch, "restored": restored, "failed": len(errors)})
-        log.info("復原完成：%d 個檔案", restored)
-    except Exception as e:  # noqa: BLE001
-        log.exception("undo failed")
-        errors.append(f"發生錯誤：{e}")
-    finally:
-        st().update(running=False, errors=errors[:200], finished_at=time.time())
-        scanner.request()
+    for _ in range(3):                                     # 多跑幾輪以處理互相佔用的情況
+        rest = []
+        for r in pending:
+            src, dst = os.path.join(root, r["new_path"]), os.path.join(root, r["old_path"])
+            if not os.path.exists(src):
+                errors.append(f"找不到檔案：{r['new_path']}")
+                continue
+            if os.path.exists(dst) and not _same(src, dst):
+                rest.append(r)
+                continue
+            try:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                os.rename(src, dst)
+            except OSError as e:
+                errors.append(f"{r['new_path']}：{e.strerror or e}")
+                continue
+            db.relocate(r["media_id"], r["old_path"], ("UPDATE organize_log SET undone=1 WHERE id=?", (r["id"],)))
+            restored += 1
+            st()["done"] = restored
+        if not rest or len(rest) == len(pending):
+            errors += [f"原位置已有其他檔案：{r['old_path']}" for r in rest]
+            break
+        pending = rest
+    _prune_dirs(root, dirs)
+    return {"batch": batch, "restored": restored}
 
 
 def start(action: str, include_estimated: bool = True) -> bool:
@@ -288,15 +246,14 @@ def start(action: str, include_estimated: bool = True) -> bool:
         if st()["running"]:
             return False
         st().update(running=True, action=action, done=0, total=0, errors=[], summary=None, finished_at=None)
-    if action == "apply":
-        t = threading.Thread(target=bind_lib(_run_apply), args=(include_estimated,), daemon=True, name="organize")
-    else:
+    job = (_apply, include_estimated)
+    if action == "undo":
         batch = last_batch()
         if not batch:
             st().update(running=False, errors=["沒有可以復原的整理紀錄"], finished_at=time.time())
             return False
-        t = threading.Thread(target=bind_lib(_run_undo), args=(batch["batch"],), daemon=True, name="organize-undo")
-    t.start()
+        job = (_undo, batch["batch"])
+    threading.Thread(target=bind_lib(_run), args=job, daemon=True, name=f"organize-{action}").start()
     return True
 
 
@@ -304,6 +261,3 @@ def last_batch() -> dict | None:
     r = db.q1("SELECT batch, COUNT(*) n, MIN(ts) ts FROM organize_log WHERE undone=0 "
               "GROUP BY batch ORDER BY batch DESC LIMIT 1")
     return {"batch": r["batch"], "count": r["n"], "ts": r["ts"]} if r else None
-
-
-__all__ = ["preview", "start", "st", "last_batch", "media_kind", "cfg"]

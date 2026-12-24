@@ -1,5 +1,5 @@
 // 時地人 WWW 主程式：路由、導覽列、掃描狀態
-import { h, icon, get, post, num, emit, on, toast, frozen } from './ui.js';
+import { h, icon, get, post, num, emit, on, toast, frozen, pageHead, emptyBox } from './ui.js';
 import { MediaGrid, filterBar } from './grid.js';
 import { openViewer } from './viewer.js';
 import { selectMode } from './select.js';
@@ -23,12 +23,12 @@ let status = null, version = null, cleanup = null, routeNo = 0;
 
 function drawNav(section) {
   document.body.dataset.section = section;
-  document.getElementById('side-nav').replaceChildren(...NAV.flatMap((n, i) => [
+  document.getElementById('side-nav').replaceChildren(NAV.map((n, i) => [
     i === 4 ? h('div', { class: 'nav-sep' }) : null,
     h('a', { class: `nav-item ${n.key === section ? 'on' : ''}`, href: n.href, style: { '--c': n.c } },
       h('span', { class: 'chip', html: icon(n.ic) }), h('span', {}, n.label, h('small', {}, n.en))),
-  ]).filter(Boolean));
-  document.getElementById('tabbar').replaceChildren(...NAV.map((n) =>
+  ]));
+  document.getElementById('tabbar').replaceChildren(NAV.map((n) =>
     h('a', { class: n.key === section ? 'on' : '', href: n.href, style: { '--c': n.key === 'tools' || n.key === 'settings' ? 'var(--navy)' : n.c }, html: `${icon(n.ic)}<span>${n.label}</span>` })));
   document.getElementById('topbar-title').textContent = section === 'when' ? '時地人' : (NAV.find((n) => n.key === section)?.label || '時地人');
 }
@@ -39,7 +39,7 @@ async function whenView(v) {
   const sub = h('p', {}, ' ');
   const selBtn = h('button', { class: 'btn' }), selBar = h('div', { class: 'stickybar' });
   const page = h('div', { class: 'page' },
-    frozen(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '時間'), sub), selBtn)));
+    frozen(pageHead('時間', sub, selBtn)));
   v.replaceChildren(page);
   const bar = filterBar({ filters, onChange: (f) => { picking.stop(); grid.setFilters(f); } });
   page.firstChild.append(bar.el);
@@ -87,7 +87,7 @@ async function route() {
     if (no !== routeNo) { c && c(); return; }
     cleanup = c;
   } catch (e) {
-    view.replaceChildren(h('div', { class: 'page' }, h('div', { class: 'empty', html: `${icon('warn')}<h3>載入失敗</h3><div>${e.message}</div>` })));
+    view.replaceChildren(h('div', { class: 'page' }, emptyBox('warn', '載入失敗', e.message)));
   }
   drawNav(section);
 }

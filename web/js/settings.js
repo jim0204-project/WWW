@@ -1,7 +1,7 @@
 // 設定、遠端連線（QR code）
-import { h, icon, get, post, num, fmtBytes, toast, emit, frozen, confirmDialog } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, toast, attempt, emit, frozen, confirmDialog, pageHead, stat, switchBox, setRow } from './ui.js';
 import { backupCard, publishCard, portRow } from './system.js';
-import { pickFolder, usersCard } from './libraries.js';
+import { browseBtn, usersCard } from './libraries.js';
 
 const link = (t, href) => h('a', { href, target: '_blank', rel: 'noopener' }, t);
 
@@ -18,17 +18,21 @@ function remoteGuide(r) {
     h('p', { class: 'sub' }, 'Tailscale 會把你自己的裝置連成一個私人網路，不會公開在網路上。沒登入你帳號的人連不進來，照片也一直放在這台電腦。'));
 }
 
+async function enableRemote(on = true) {
+  await attempt(async () => {
+    const res = await post(`/api/remote/${on ? 'enable' : 'disable'}`);
+    toast(res.ok ? (on ? '遠端連線已啟用' : '已關閉遠端連線') : (res.error || '尚未完成，請看下面的教學'), res.ok ? 'ok' : 'err');
+  });
+  emit('route-refresh');
+}
+
 function remoteCard(r) {
   const flip = async (v) => {
     if (!v && !await confirmDialog('關閉遠端連線？', '關閉後手機就連不進來，如果你現在就是用手機看，畫面會斷線。要再打開只能在這台電腦上操作。', { ok: '關閉', cls: 'danger' })) { emit('route-refresh'); return; }
-    try {
-      const res = await post(`/api/remote/${v ? 'enable' : 'disable'}`);
-      toast(res.ok ? (v ? '遠端連線已啟用' : '已關閉遠端連線') : (res.error || '尚未完成，請看下面的教學'), res.ok ? 'ok' : 'err');
-    } catch (e) { toast(e.message, 'err'); }
-    emit('route-refresh');
+    enableRemote(v);
   };
   const card = h('div', { class: 'card' }, h('div', { class: 'setrow', style: { paddingTop: 0 } }, h('h2', { class: 'grow', style: { margin: 0 } }, '在外面用手機連線（Tailscale）'),
-    h('label', { class: 'switch' }, h('input', { type: 'checkbox', 'aria-label': '遠端連線', checked: r.enabled, onchange: (e) => flip(e.target.checked) }), h('i'))));
+    switchBox(r.enabled, flip, '遠端連線')));
   if (!r.enabled) {
     card.append(h('p', { class: 'sub', style: { marginTop: 0 } }, '目前只能在這台電腦上看。打開後，可以在外面用手機或別台電腦連回來。'), remoteGuide(r));
     return card;
@@ -50,12 +54,7 @@ function remoteCard(r) {
   } else {
     card.append(
       h('p', {}, h('span', { class: 'badge orange' }, '尚未啟用'), ` ${r.error || (r.tailscale.installed ? 'Tailscale 尚未連線。' : '這台電腦沒有安裝 Tailscale。')}`),
-      h('button', { class: 'btn blue', html: `${icon('refresh')}重新檢查並啟用`, onclick: async (e) => {
-        e.currentTarget.disabled = true;
-        const res = await post('/api/remote/enable');
-        toast(res.ok ? '遠端連線已啟用' : (res.error || '啟用失敗'), res.ok ? 'ok' : 'err');
-        emit('route-refresh');
-      } }));
+      h('button', { class: 'btn blue', html: `${icon('refresh')}重新檢查並啟用`, onclick: (e) => { e.currentTarget.disabled = true; enableRemote(); } }));
   }
   card.append(remoteGuide(r));
   return card;
@@ -66,7 +65,7 @@ export async function connectView(view) {
   view.replaceChildren(page);
   const r = await get('/api/remote');
   page.replaceChildren(
-    frozen(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '手機掃描連線')))),
+    frozen(pageHead('手機掃描連線')),
     remoteCard(r),
     h('div', { class: 'card' }, h('h2', {}, '這台電腦'), h('div', { class: 'url' }, r.local)));
   return () => {};
@@ -82,25 +81,22 @@ export async function settingsView(view) {
     try { [st, r, b, pub] = await Promise.all([get('/api/status'), get('/api/remote'), get('/api/backup'), get('/api/publish')]); } catch (e) { toast(e.message, 'err'); return; }
     if (!alive) return;
     const input = h('input', { class: 'input', value: st.photo_dir, placeholder: '例如 D:\\Photos', spellcheck: 'false' });
-    const save = async (path) => {
-      try {
-        await post('/api/settings', { photo_dir: path });
-        toast(path ? '已設定，開始掃描' : '已清除', 'ok');
-        emit('status-refresh'); setTimeout(draw, 400);
-      } catch (e) { toast(e.message, 'err'); }
-    };
-    const toggle = (checked, onchange) => h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked, onchange: (e) => onchange(e.target.checked) }), h('i'));
+    const save = (path) => attempt(async () => {
+      await post('/api/settings', { photo_dir: path });
+      toast(path ? '已設定，開始掃描' : '已清除', 'ok');
+      emit('status-refresh'); setTimeout(draw, 400);
+    });
     const c = st.counts;
     page.replaceChildren(
       !st.photo_dir ? h('div', { class: 'hello' }, h('img', { src: '/static/icons/icon.svg', alt: '' }),
         h('div', { class: 'grow' }, h('h2', {}, '歡迎使用 時地人 WWW'), h('p', {}, '先指定一個放照片影片的資料夾，程式就會自動依「時間、地點、人物」整理好讓你瀏覽。'))) : null,
-      frozen(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '設定')))),
+      frozen(pageHead('設定')),
 
       h('div', { class: 'card' },
         h('h2', {}, st.libraries.length > 1 ? `照片資料夾（${st.libraries.find((x) => x.id === st.library)?.name}）` : '照片資料夾'),
         h('p', { class: 'sub', style: { marginTop: 0 } }, '這個資料夾（包含所有子資料夾）裡的照片與影片都會被納入。原始檔案不會被更動，除非你使用「整理資料夾」或刪除功能。'),
         h('div', { class: 'row' }, h('div', { class: 'grow', style: { minWidth: '220px' } }, input),
-          h('button', { class: 'btn', html: `${icon('folder')}瀏覽…`, onclick: async () => { const p = await pickFolder(input.value); if (p) { input.value = p; save(p); } } }),
+          browseBtn(input, undefined, save),
           h('button', { class: 'btn blue', onclick: () => save(input.value.trim()) }, '儲存')),
         st.photo_dir && !st.dir_ok ? h('p', {}, h('span', { class: 'badge red' }, '找不到資料夾'), ' 可能是外接硬碟未連接；重新連接後會自動恢復。') : null),
 
@@ -109,16 +105,14 @@ export async function settingsView(view) {
       h('div', { class: 'card' },
         h('h2', {}, '資料庫'),
         h('div', { class: 'stats' },
-          h('div', { class: 'stat' }, h('b', { style: { color: 'var(--blue)' } }, num(c.total)), h('span', {}, `照片 ${num(c.images)}・影片 ${num(c.videos)}`)),
-          h('div', { class: 'stat' }, h('b', { style: { color: 'var(--green)' } }, num(c.gps)), h('span', {}, '有 GPS 位置')),
-          h('div', { class: 'stat' }, h('b', { style: { color: 'var(--orange)' } }, num(c.named)), h('span', {}, `已命名人物（共 ${num(c.persons)} 位、${num(c.faces)} 張臉）`)),
-          h('div', { class: 'stat' }, h('b', {}, fmtBytes(c.bytes)), h('span', {}, '總容量'))),
+          stat(num(c.total), `照片 ${num(c.images)}・影片 ${num(c.videos)}`, 'blue'), stat(num(c.gps), '有 GPS 位置', 'green'),
+          stat(num(c.named), `已命名人物（共 ${num(c.persons)} 位、${num(c.faces)} 張臉）`, 'orange'), stat(fmtBytes(c.bytes), '總容量')),
         h('div', { class: 'row' },
           h('button', { class: 'btn', html: `${icon('refresh')}立即重新掃描`, onclick: (e) => rescan(e.currentTarget) }),
           h('span', { class: 'sub' }, st.scan.last_check ? `上次檢查：${new Date(st.scan.last_check * 1000).toLocaleString('zh-TW')}，新增 ${num(st.scan.last_added)} 個` : `${st.scan.message || ''}`)),
         h('div', { class: 'setrow', style: { marginTop: '10px' } }, h('div', { class: 'grow' }, h('b', {}, '自動偵測新檔案'), h('p', {}, '每隔這段時間檢查資料夾有沒有新增、刪除或搬移的檔案，所有使用者共用。')),
           h('select', { class: 'input', style: { width: 'auto' }, 'aria-label': '自動偵測間隔', onchange: async (e) => {
-            try { await post('/api/settings', { rescan_minutes: Number(e.target.value) }); toast('已儲存', 'ok'); } catch (err) { toast(err.message, 'err'); draw(); }
+            if (!await attempt(async () => { await post('/api/settings', { rescan_minutes: Number(e.target.value) }); toast('已儲存', 'ok'); })) draw();
           } }, [...new Set([1, 3, 5, 10, 15, 30, 60, 360, 1440, st.settings.rescan_minutes])].sort((a, b) => a - b).map((m) =>
             h('option', { value: m, selected: m === st.settings.rescan_minutes }, m < 60 ? `每 ${m} 分鐘` : `每 ${m / 60} 小時`)))),
         st.scan.error ? h('p', {}, h('span', { class: 'badge red' }, '注意'), ` ${st.scan.error}`) : null,
@@ -126,13 +120,12 @@ export async function settingsView(view) {
 
       h('div', { class: 'card' },
         h('h2', {}, '功能'),
-        h('div', { class: 'setrow' }, h('div', { class: 'grow' }, h('b', {}, '人臉辨識'), h('p', {}, st.features.faces ? '在這台電腦上分析照片裡的人臉並自動分類，不會上傳到任何地方。' : (st.features.faces_error || '尚未下載人臉模型。'))),
-          toggle(st.settings.faces_enabled, (v) => post('/api/settings', { faces_enabled: v }).then(() => toast(v ? '已開啟人臉辨識' : '已關閉人臉辨識')))),
-        h('div', { class: 'setrow' }, h('div', { class: 'grow' }, h('b', {}, '自動補上新國家 / 地區的地名'),
-          h('p', {}, `照片出現在還沒有地名資料的國家時，自動從公開地名資料庫 GeoNames 下載該國地名（只會送出國家代碼，不會送出照片座標）。目前已有：${st.geo_packs.map((p) => p.country).join('、') || '無'}`)),
-          toggle(st.settings.geo_auto_download, (v) => post('/api/settings', { geo_auto_download: v }).then(() => toast(v ? '已開啟' : '已關閉')))),
-        h('div', { class: 'setrow' }, h('div', { class: 'grow' }, h('b', {}, '開機自動啟動'), h('p', {}, '登入 Windows 後自動在背景執行，系統匣會出現時地人圖示。')),
-          toggle(r.autostart, async (v) => { const res = await post('/api/autostart', { enabled: v }); toast(res.enabled === v ? (v ? '已設定開機自動啟動' : '已取消開機自動啟動') : '設定失敗', res.enabled === v ? 'ok' : 'err'); draw(); }))),
+        setRow('人臉辨識', st.features.faces ? '在這台電腦上分析照片裡的人臉並自動分類，不會上傳到任何地方。' : (st.features.faces_error || '尚未下載人臉模型。'),
+          switchBox(st.settings.faces_enabled, (v) => post('/api/settings', { faces_enabled: v }).then(() => toast(v ? '已開啟人臉辨識' : '已關閉人臉辨識')))),
+        setRow('自動補上新國家 / 地區的地名', `照片出現在還沒有地名資料的國家時，自動從公開地名資料庫 GeoNames 下載該國地名（只會送出國家代碼，不會送出照片座標）。目前已有：${st.geo_packs.map((p) => p.country).join('、') || '無'}`,
+          switchBox(st.settings.geo_auto_download, (v) => post('/api/settings', { geo_auto_download: v }).then(() => toast(v ? '已開啟' : '已關閉')))),
+        setRow('開機自動啟動', '登入 Windows 後自動在背景執行，系統匣會出現時地人圖示。',
+          switchBox(r.autostart, async (v) => { const res = await post('/api/autostart', { enabled: v }); toast(res.enabled === v ? (v ? '已設定開機自動啟動' : '已取消開機自動啟動') : '設定失敗', res.enabled === v ? 'ok' : 'err'); draw(); }))),
 
       backupCard(b),
       remoteCard(r),
@@ -147,7 +140,7 @@ export async function settingsView(view) {
   }
   async function rescan(btn) {
     btn.disabled = true;
-    try {
+    await attempt(async () => {
       const before = (await get('/api/status')).scan.checks;
       await post('/api/scan');
       toast('正在檢查資料夾…');
@@ -160,7 +153,7 @@ export async function settingsView(view) {
         emit('status-refresh');
         break;
       }
-    } catch (e) { toast(e.message, 'err'); }
+    });
     if (alive) draw();
   }
   await draw();

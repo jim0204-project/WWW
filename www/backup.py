@@ -52,7 +52,6 @@ def listing() -> list[dict]:
         m = NAME.match(p.name)
         if not m:
             continue
-        info = {}
         try:
             with zipfile.ZipFile(p) as z:
                 info = json.loads(z.read("備份資訊.json"))
@@ -111,9 +110,7 @@ def run() -> str:
         need = sum(db.db_path(x["id"]).stat().st_size for x in libs)
         if shutil.disk_usage(d).free < need * 1.1:
             raise RuntimeError("備份資料夾所在的磁碟空間不足")
-        meta = []
-        for x in libs:
-            meta.append({"id": x["id"], "name": x["name"], **_snapshot(x["id"], TMP / db.db_path(x["id"]).name)})
+        meta = [{"id": x["id"], "name": x["name"], **_snapshot(x["id"], TMP / db.db_path(x["id"]).name)} for x in libs]
         name = f"時地人備份_{datetime.now():%Y-%m-%d_%H%M%S}.zip"
         part = d / (name + ".part")
         state["message"] = "壓縮"
@@ -168,7 +165,7 @@ def due() -> bool:
     now = 0
     for x in cfg.libraries():
         with use_lib(x["id"]):
-            now += db.val("SELECT COUNT(*) FROM media", default=0)
+            now += db.count("media")
     if now < good * 0.5:                                      # 新電腦還沒還原、或資料出了問題：別讓空的把好的擠掉
         state["error"] = f"目前只有 {now:,} 個項目，備份裡有 {good:,} 個，所以先不自動備份。確定要備份現在的資料，請按「立即備份」。"
         return False
@@ -268,7 +265,7 @@ def apply_pending() -> bool:
         if CONFIG_PATH.exists():
             shutil.copy2(CONFIG_PATH, keep / "config.json")
         for p in list(DATA.iterdir()):
-            if re.match(r"^www(-\d+)?\.db(-wal|-shm)?$", p.name):
+            if DB_NAME.match(p.name.removesuffix("-wal").removesuffix("-shm")):
                 p.replace(keep / p.name)
         for p in PENDING.glob("*.db"):
             for i in (s := _stale(keep / p.name, p))[0]:

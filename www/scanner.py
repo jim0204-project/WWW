@@ -7,9 +7,8 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from pathlib import Path
-
-from PIL import Image
 
 from . import categories, dates, db, facecheck, faces, imaging, meta
 from .config import IMAGE_EXT, SKIP_DIRS, VIDEO_EXT, bind_lib, cfg, current_lib, use_lib
@@ -51,10 +50,7 @@ def file_hash(path: str, size: int) -> str:
     h = hashlib.blake2b(digest_size=20)
     with open(path, "rb") as f:
         if size <= 256 << 20:
-            while True:
-                b = f.read(1 << 20)
-                if not b:
-                    break
+            while b := f.read(1 << 20):
                 h.update(b)
             return h.hexdigest()
         h.update(str(size).encode())
@@ -103,30 +99,23 @@ class Scanner:
     def _set(self, **kw) -> None:
         self.state.update(kw)
 
-    @property
-    def busy(self) -> bool:
-        return self.state["phase"] != "idle"
-
     def root(self) -> Path | None:
         p = cfg.photo_dir
         return p if p and p.is_dir() else None
 
     def _loop(self) -> None:
         with use_lib(self.lib):
-            self._loop_inner()
-
-    def _loop_inner(self) -> None:
-        geocoder.load()
-        while not self._stop.is_set():
-            try:
-                self.run_once()
-            except Exception as e:  # noqa: BLE001
-                log.exception("scan failed")
-                self._set(error=str(e))
-            finally:
-                self._set(phase="idle", message="")
-            self._wake.wait(self._interval())
-            self._wake.clear()
+            geocoder.load()
+            while not self._stop.is_set():
+                try:
+                    self.run_once()
+                except Exception as e:  # noqa: BLE001
+                    log.exception("scan failed")
+                    self._set(error=str(e))
+                finally:
+                    self._set(phase="idle", message="")
+                self._wake.wait(self._interval())
+                self._wake.clear()
 
     @staticmethod
     def _interval() -> float:
@@ -135,6 +124,23 @@ class Scanner:
     def _due(self) -> bool:
         """處理途中有人要求重新掃描，或已到檢查間隔 → 先去看有沒有新檔案，再回來繼續。"""
         return self._wake.is_set() or time.time() - self._checked_at >= self._interval()
+
+    def _batches(self, phase: str, message: str, ids: list, size: int, fn, load=None, after=None) -> bool:
+        """分批處理，每批之間會放開照片資料夾。回傳 False 表示中途停下（要先檢查新檔案或正在結束），還沒處理完。"""
+        if not ids:
+            return True
+        self._set(phase=phase, message=message, done=0, total=len(ids))
+        if load and not load():                    # 模型載入失敗：跳過這一步
+            return True
+        for start in range(0, len(ids), size):
+            if self._stop.is_set() or (start and self._due()):
+                return False
+            with self.lib_lock:
+                fn(ids[start:start + size])
+            self._set(done=min(len(ids), start + size))
+            if after:
+                after()
+        return True
 
     # ------------------------------------------------------------ 主流程
     def run_once(self) -> None:
@@ -153,19 +159,8 @@ class Scanner:
                 dates.apply_inferred()
             self._set(checks=self.state["checks"] + 1, last_check=time.time())
             self._geo_supplement()
-            if not self._process(root):
-                if self._stop.is_set() or self.root() is None:
-                    return
-                continue
-            if not self._face_quality():
-                if self._stop.is_set() or self.root() is None:
-                    return
-                continue
-            if self._new_faces:
-                self._set(phase="cluster", message="人物分類中", done=0, total=0)
-                faces.cluster_pass()
-                self._new_faces = 0
-            if self._judge_faces() and self._classify(root) and self._hash(root):
+            if (self._process(root) and self._face_quality() and self._cluster() and self._judge_faces()
+                    and self._classify(root) and self._hash(root)):
                 break
             if self._stop.is_set() or self.root() is None:
                 return
@@ -174,20 +169,47 @@ class Scanner:
     # ------------------------------------------------------------ 1. 索引
     def _index(self, root: Path) -> None:
         self._set(phase="index", message="掃描資料夾", done=0, total=0)
-        existing = {r["path"]: (r["id"], r["size"], r["mtime"])
-                    for r in db.q("SELECT id, path, size, mtime FROM media")}
+        existing = {r["path"]: (r["id"], r["size"], r["mtime"]) for r in db.q("SELECT id, path, size, mtime FROM media")}
+        found = self._walk(str(root), existing)
+        if found is None:
+            return
+        seen, new, changed = found
+        missing = {p: v for p, v in existing.items() if p not in seen}
+        new = self._match_moved(missing, new)
+
+        # 剛還原備份：照片資料夾可能還沒選對，少了一大半就先保留紀錄（人名、日期都在裡面），不要刪
+        hold = db.kv_get("restored") == "1" and len(missing) > len(existing) * 0.3
+        if db.kv_get("restored") == "1" and not hold and seen:
+            db.kv_set("restored", None)
+        if hold:
+            self._set(error=f"還原的資料裡有 {len(missing):,} 個檔案在照片資料夾找不到。紀錄先保留，請確認照片資料夾選對、照片都複製過來了。")
+            missing = {}
+        elif missing and not seen:
+            log.warning("資料夾是空的，略過刪除 %d 筆紀錄（避免外接硬碟未掛載時誤刪）", len(missing))
+        elif missing:
+            for mid, _, _ in missing.values():
+                self.forget(mid)
+            log.info("移除 %d 筆已不存在的檔案紀錄", len(missing))
+
+        self._set(last_added=len(new), last_removed=len(missing) if seen else 0)
+        todo = [(None, *x) for x in new] + changed
+        if todo:
+            log.info("新增 %d 個、變更 %d 個檔案", len(new), len(changed))
+            self._read_meta(str(root), todo)
+
+    def _walk(self, root: str, existing: dict) -> tuple[set, list, list] | None:
+        """走訪資料夾 → (看到的路徑, 新檔案, 內容變動的檔案)；正在結束時回傳 None。"""
         seen: set[str] = set()
         new: list[tuple[str, int, os.stat_result]] = []
         changed: list[tuple[int, str, int, os.stat_result]] = []
         now = time.time()
         waiting = False
-        root_s = str(root)
         # 其他使用者的資料夾若在這個資料夾裡面，不算在這位使用者的照片裡
         others = {os.path.normcase(os.path.abspath(x["photo_dir"])) for x in cfg.libraries()
                   if x["id"] != self.lib and x["photo_dir"]}
-        for dirpath, dirnames, filenames in os.walk(root_s):
+        for dirpath, dirnames, filenames in os.walk(root):
             if self._stop.is_set():
-                return
+                return None
             dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS and not d.startswith(".")
                            and os.path.normcase(os.path.join(os.path.abspath(dirpath), d)) not in others]
             for fn in filenames:
@@ -201,72 +223,52 @@ class Scanner:
                     continue
                 if st.st_size == 0:
                     continue
-                rel = os.path.relpath(full, root_s).replace("\\", "/")
+                rel = os.path.relpath(full, root).replace("\\", "/")
                 seen.add(rel)
                 e = existing.get(rel)
                 if e is None:
                     if now - st.st_mtime < 8:      # 可能還在複製中，下一輪再處理
                         waiting = True
-                        continue
-                    new.append((rel, kind, st))
+                    else:
+                        new.append((rel, kind, st))
                 elif e[1] != st.st_size or abs(e[2] - st.st_mtime) > 2:
                     changed.append((e[0], rel, kind, st))
             self._set(done=len(seen))
-
         if waiting:                                # 剛放進來的檔案：10 秒後再看一次
             t = threading.Timer(10, self._wake.set)
             t.daemon = True
             t.start()
-        missing = {p: v for p, v in existing.items() if p not in seen}
-        # 在檔案總管裡被搬移 / 改名的檔案：以「大小＋修改時間」對回原本的紀錄，保留人臉與命名
-        if missing and new:
-            by_key: dict[tuple[int, int], list[str]] = {}
-            for p, (_, size, mtime) in missing.items():
-                by_key.setdefault((size, int(mtime)), []).append(p)
-            rest = []
-            for rel, kind, st in new:
-                cands = by_key.get((st.st_size, int(st.st_mtime)))
-                if cands and len(cands) == 1:
-                    old = cands.pop()
-                    mid = missing.pop(old)[0]
-                    db.execute("UPDATE media SET path=?, name=?, ext=? WHERE id=?",
-                               (rel, os.path.basename(rel), os.path.splitext(rel)[1].lower(), mid))
-                else:
-                    rest.append((rel, kind, st))
-            new = rest
+        return seen, new, changed
 
-        # 剛還原備份：照片資料夾可能還沒選對，少了一大半就先保留紀錄（人名、日期都在裡面），不要刪
-        hold = db.kv_get("restored") == "1" and len(missing) > len(existing) * 0.3
-        if db.kv_get("restored") == "1" and not hold and seen:
-            db.kv_set("restored", None)
-        if hold:
-            self._set(error=f"還原的資料裡有 {len(missing):,} 個檔案在照片資料夾找不到。紀錄先保留，請確認照片資料夾選對、照片都複製過來了。")
-            missing = {}
-        if missing:
-            if not seen and len(existing) > 0:
-                log.warning("資料夾是空的，略過刪除 %d 筆紀錄（避免外接硬碟未掛載時誤刪）", len(missing))
+    @staticmethod
+    def _match_moved(missing: dict, new: list) -> list:
+        """在檔案總管裡被搬移 / 改名的檔案：以「大小＋修改時間」對回原本的紀錄，保留人臉與命名。回傳真正新增的。"""
+        by_key: dict[tuple[int, int], list[str]] = {}
+        for p, (_, size, mtime) in missing.items():
+            by_key.setdefault((size, int(mtime)), []).append(p)
+        rest = []
+        for rel, kind, st in new:
+            cands = by_key.get((st.st_size, int(st.st_mtime)))
+            if cands and len(cands) == 1:
+                db.relocate(missing.pop(cands.pop())[0], rel)
             else:
-                for p, (mid, _, _) in missing.items():
-                    self.forget(mid)
-                log.info("移除 %d 筆已不存在的檔案紀錄", len(missing))
+                rest.append((rel, kind, st))
+        return rest
 
-        self._set(last_added=len(new), last_removed=len(missing) if seen else 0)
-        todo = [(None, rel, kind, st) for rel, kind, st in new] + changed
-        if not todo:
-            return
+    def _read_meta(self, root: str, todo: list) -> None:
+        """讀取拍攝資訊並寫入資料庫。todo：(編號或 None, 相對路徑, 種類, 檔案資訊)"""
         self._set(phase="meta", message="讀取拍攝資訊", done=0, total=len(todo))
-        log.info("新增 %d 個、變更 %d 個檔案", len(new), len(changed))
 
         def work(item):
-            mid, rel, kind, st = item
-            full = os.path.join(root_s, rel)
+            _, rel, kind, st = item
             try:
-                m = meta.extract(full, kind, st)
+                m = meta.extract(os.path.join(root, rel), kind, st)
             except Exception as e:  # noqa: BLE001
-                m = {"taken": None, "src": "mtime", "error": str(e)[:200]}
-            return mid, rel, kind, st, m
+                m = {"taken": datetime.fromtimestamp(st.st_mtime).replace(microsecond=0), "src": "mtime", "error": str(e)[:200]}
+            return *item, m
 
-        done = 0
+        cols = ("name", "ext", "kind", "size", "mtime", "taken_at", "taken_src", "year", "month", "day", "width", "height",
+                "duration", "lat", "lon", "place_id", "camera", "vcodec", "error")
         with ThreadPoolExecutor(max_workers=6, thread_name_prefix="meta") as ex:
             for start in range(0, len(todo), 120):
                 if self._stop.is_set():
@@ -274,41 +276,22 @@ class Scanner:
                 batch = list(ex.map(work, todo[start:start + 120]))
                 rows_new, rows_upd = [], []
                 for mid, rel, kind, st, m in batch:
-                    t = m.get("taken")
-                    if t is None:
-                        from datetime import datetime
-                        t = datetime.fromtimestamp(st.st_mtime).replace(microsecond=0)
-                        m["src"] = "mtime"
-                    keep = mid and db.q1("SELECT taken_at, taken_src FROM media WHERE id=? AND taken_src IN ('manual','match','icloud','seq','near','about','era')",
-                                         (mid,))
-                    if keep:                                  # 使用者修正過的日期不因檔案變動而改回去
-                        from datetime import datetime
-                        t, m["src"] = datetime.fromisoformat(keep["taken_at"]), keep["taken_src"]
-                    lat, lon = m.get("lat"), m.get("lon")
-                    pid = place_id_for(lat, lon)
-                    vals = (os.path.basename(rel), os.path.splitext(rel)[1].lower(), kind, st.st_size, st.st_mtime,
-                            t.strftime("%Y-%m-%d %H:%M:%S"), m.get("src", "mtime"), t.year, t.month, t.day,
-                            m.get("width"), m.get("height"), m.get("duration"), lat, lon, pid,
+                    t, src, lat, lon = m["taken"], m["src"], m.get("lat"), m.get("lon")
+                    if mid and (keep := db.q1(f"SELECT taken_at, taken_src FROM media WHERE id=? AND taken_src IN {dates.FIXED}", (mid,))):
+                        t, src = datetime.fromisoformat(keep["taken_at"]), keep["taken_src"]     # 修正過的日期不因檔案變動而改回去
+                    vals = (*db.names(rel), kind, st.st_size, st.st_mtime, t.strftime("%Y-%m-%d %H:%M:%S"), src, t.year, t.month, t.day,
+                            m.get("width"), m.get("height"), m.get("duration"), lat, lon, place_id_for(lat, lon),
                             m.get("camera"), m.get("vcodec"), m.get("error"))
                     if mid is None:
-                        rows_new.append((rel,) + vals)
+                        rows_new.append((rel, *vals))
                     else:
-                        rows_upd.append(vals + (mid,))
+                        rows_upd.append((*vals, mid))
                         faces.remove_media_faces(mid)
                         db.execute("DELETE FROM media_emb WHERE media_id=?", (mid,))
                         imaging.remove_derived(mid)
-                if rows_new:
-                    db.executemany(
-                        "INSERT OR IGNORE INTO media(path, name, ext, kind, size, mtime, taken_at, taken_src, year, "
-                        "month, day, width, height, duration, lat, lon, place_id, camera, vcodec, error) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows_new)
-                if rows_upd:
-                    db.executemany(
-                        "UPDATE media SET name=?, ext=?, kind=?, size=?, mtime=?, taken_at=?, taken_src=?, year=?, "
-                        "month=?, day=?, width=?, height=?, duration=?, lat=?, lon=?, place_id=?, camera=?, "
-                        "vcodec=?, error=?, processed=0, dhash=NULL, sha=NULL WHERE id=?", rows_upd)
-                done += len(batch)
-                self._set(done=done)
+                db.executemany(f"INSERT OR IGNORE INTO media(path, {', '.join(cols)}) VALUES(?, {db.marks(cols)})", rows_new)
+                db.executemany(f"UPDATE media SET {', '.join(c + '=?' for c in cols)}, processed=0, dhash=NULL, sha=NULL WHERE id=?", rows_upd)
+                self._set(done=start + len(batch))
 
     def forget(self, mid: int) -> None:
         """從資料庫移除一個項目及其衍生檔（不動原始檔）。"""
@@ -334,113 +317,83 @@ class Scanner:
 
     def regeocode(self, ccs: list[str] | None = None) -> int:
         """重新替有 GPS 的項目標上地名（安裝新的地名包之後）。"""
-        if ccs:
-            marks = ",".join("?" * len(ccs))
-            rows = db.q(f"SELECT id, lat, lon FROM media WHERE lat IS NOT NULL AND (place_id IS NULL OR place_id IN "
-                        f"(SELECT id FROM places WHERE cc IN ({marks})))", ccs)
-        else:
-            rows = db.q("SELECT id, lat, lon FROM media WHERE lat IS NOT NULL")
+        only = f" AND (place_id IS NULL OR place_id IN (SELECT id FROM places WHERE cc IN ({db.marks(ccs)})))" if ccs else ""
+        rows = db.q(f"SELECT id, lat, lon FROM media WHERE lat IS NOT NULL{only}", ccs or ())
         self._set(phase="geo", message="更新地名", done=0, total=len(rows))
         upd = []
         for n, r in enumerate(rows):
             upd.append((place_id_for(r["lat"], r["lon"]), r["id"]))
             if n % 500 == 0:
                 self._set(done=n)
-        if upd:
-            db.executemany("UPDATE media SET place_id=? WHERE id=?", upd)
+        db.executemany("UPDATE media SET place_id=? WHERE id=?", upd)
         db.execute("DELETE FROM places WHERE id NOT IN (SELECT DISTINCT place_id FROM media WHERE place_id IS NOT NULL)")
         return len(upd)
 
     # ------------------------------------------------------------ 2. 縮圖 / 人臉
     def _process(self, root: Path) -> bool:
-        """回傳 False 表示中途停下（要先檢查新檔案或正在結束），還沒處理完。"""
         do_faces = bool(cfg.get("faces_enabled")) and faces.engine.available
         need = P_THUMB | (P_FACES if do_faces else 0)
-        rows = db.q("SELECT id FROM media WHERE (processed & ?) != ? ORDER BY taken_at DESC", (need, need))
-        if not rows:
+        ids = db.col("SELECT id FROM media WHERE (processed & ?) != ? ORDER BY taken_at DESC", (need, need))
+        if not ids:
             return True
-        if do_faces and not faces.engine.load():
-            do_faces = False
-        ids = [r["id"] for r in rows]
-        self._set(phase="process", message="產生縮圖與辨識人臉" if do_faces else "產生縮圖", done=0, total=len(ids))
-        workers = max(2, min(4, (os.cpu_count() or 4) // 4))
-        last_cluster = time.time()
-        done = 0
+        do_faces = do_faces and faces.engine.load()
         one = bind_lib(lambda mid: self._process_one(root, mid, do_faces))
+        last_cluster = time.time()
+
+        def cluster() -> None:                     # 處理大量照片時定期分群，讓「人物」頁面逐步出現結果
+            nonlocal last_cluster
+            if self._new_faces >= 300 and time.time() - last_cluster > 60:
+                faces.cluster_pass()
+                self._new_faces = 0
+                last_cluster = time.time()
+
+        workers = max(2, min(4, (os.cpu_count() or 4) // 4))
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="proc") as ex:
-            for start in range(0, len(ids), 24):
-                if self._stop.is_set() or (start and self._due()):
-                    return False
-                with self.lib_lock:
-                    list(ex.map(one, ids[start:start + 24]))
-                done += len(ids[start:start + 24])
-                self._set(done=done)
-                # 處理大量照片時定期分群，讓「人物」頁面逐步出現結果
-                if self._new_faces >= 300 and time.time() - last_cluster > 60:
-                    faces.cluster_pass()
-                    self._new_faces = 0
-                    last_cluster = time.time()
-        return True
+            return self._batches("process", "產生縮圖與辨識人臉" if do_faces else "產生縮圖", ids, 24,
+                                 lambda part: list(ex.map(one, part)), after=cluster)
 
     def _process_one(self, root: Path, mid: int, do_faces: bool) -> None:
-        r = db.q1("SELECT id, path, kind, duration, processed, width, height FROM media WHERE id=?", (mid,))
+        r = db.q1("SELECT path, kind, duration, processed, width FROM media WHERE id=?", (mid,))
         if r is None:
             return
         full = os.path.join(str(root), r["path"])
         need_thumb = not (r["processed"] & P_THUMB)
         need_faces = do_faces and not (r["processed"] & P_FACES)
-        bits, err, dh, size = 0, None, None, None
+        bits, err, dh, size = 0, None, None, (None, None)
         try:
             if not os.path.exists(full):
                 return
-            if r["kind"] == 1:
-                poster = imaging.poster_path(mid)
-                if not poster.exists():
-                    imaging.make_poster(full, mid, r["duration"])
-                if not poster.exists():
-                    raise RuntimeError("無法擷取影片畫面")
-                with Image.open(poster) as p:
-                    im = p.convert("RGB")
-            else:
-                im = imaging.open_image(full, max_side=faces.DET_LONG_SIDE)
-                if not r["width"]:
-                    size = im.size
+            im = imaging.frame(full, r["kind"], mid, r["duration"], faces.DET_LONG_SIDE)
+            if r["kind"] != 1 and not r["width"]:
+                size = im.size
             if need_thumb:
                 if not imaging.thumb_path(mid).exists():
                     imaging.save_thumb(im, mid)
                 dh = imaging.dhash64(im)
                 bits |= P_THUMB
             if need_faces:
-                found, arr = faces.engine.analyze(im)
-                n = faces.store_faces(mid, found, arr)
-                self._new_faces += n
+                self._new_faces += faces.store_faces(mid, *faces.engine.analyze(im))
                 bits |= P_FACES
         except Exception as e:  # noqa: BLE001
             err = f"{type(e).__name__}: {e}"[:200]
             bits |= P_THUMB | (P_FACES if do_faces else 0)     # 失敗的不再重試，避免每輪都卡住
             log.debug("process failed %s: %s", r["path"], err)
-        with db.wlock:
-            c = db.conn()
-            c.execute("UPDATE media SET processed = processed | ?, dhash = COALESCE(?, dhash), "
-                      "error = COALESCE(?, error) WHERE id=?", (bits, dh, err, mid))
-            if size:
-                c.execute("UPDATE media SET width=?, height=? WHERE id=?", (size[0], size[1], mid))
-            c.commit()
+        db.execute("UPDATE media SET processed = processed | ?, dhash = COALESCE(?, dhash), error = COALESCE(?, error), "
+                   "width = COALESCE(?, width), height = COALESCE(?, height) WHERE id=?", (bits, dh, err, *size, mid))
 
-    # ------------------------------------------------------------ 2b. 自動分類
+    # ------------------------------------------------------------ 2b. 人物與自動分類
+    def _cluster(self) -> bool:
+        if self._new_faces:
+            self._set(phase="cluster", message="人物分類中", done=0, total=0)
+            faces.cluster_pass()
+            self._new_faces = 0
+        return True
+
     def _face_quality(self) -> bool:
         """舊照片的臉補算清晰度（新照片在辨識時就有了）。"""
-        ids = facecheck.pending_quality()
-        if ids:
-            if not faces.engine.load():
-                return True
-            self._set(phase="quality", message="檢查臉部清晰度", done=0, total=len(ids))
-            for start in range(0, len(ids), 40):
-                if self._stop.is_set() or (start and self._due()):
-                    return False
-                with self.lib_lock:
-                    facecheck.fill_quality(ids[start:start + 40])
-                self._set(done=min(len(ids), start + 40))
+        if not self._batches("quality", "檢查臉部清晰度", facecheck.pending_quality(), 40, facecheck.fill_quality,
+                             load=faces.engine.load):
+            return False
         if not db.kv_get("quality_clean"):
             self._set(phase="cluster", message="人物重新分類中", done=0, total=0)
             facecheck.clean_once()
@@ -450,15 +403,9 @@ class Scanner:
         """卡通、神像、玩偶、動物的臉另外放，不混在人物裡。"""
         if not facecheck.available():
             return True
-        ids = facecheck.pending_fake()
-        if ids and categories.classifier.load():
-            self._set(phase="judge", message="判斷是否為真人", done=0, total=len(ids))
-            for start in range(0, len(ids), 16):
-                if self._stop.is_set() or (start and self._due()):
-                    return False
-                with self.lib_lock:
-                    facecheck._score(ids[start:start + 16])
-                self._set(done=min(len(ids), start + 16))
+        if not self._batches("judge", "判斷是否為真人", facecheck.pending_fake(), 16, facecheck.score,
+                             load=categories.classifier.load):
+            return False
         facecheck.judge_persons()
         return True
 
@@ -466,19 +413,8 @@ class Scanner:
         if not categories.classifier.available:
             return True
         categories.reapply_if_needed()
-        ids = categories.pending()
-        if not ids:
-            return True
-        self._set(phase="classify", message="照片分類中", done=0, total=len(ids))
-        if not categories.classifier.load():
-            return True
-        for start in range(0, len(ids), categories.BATCH):
-            if self._stop.is_set() or (start and self._due()):
-                return False
-            with self.lib_lock:
-                categories.classify_batch(str(root), ids[start:start + categories.BATCH])
-            self._set(done=min(len(ids), start + categories.BATCH))
-        return True
+        return self._batches("classify", "照片分類中", categories.pending(), categories.BATCH,
+                             lambda part: categories.classify_batch(str(root), part), load=categories.classifier.load)
 
     # ------------------------------------------------------------ 3. 重複檔雜湊
     def _hash(self, root: Path) -> bool:
@@ -490,9 +426,8 @@ class Scanner:
         for n, r in enumerate(rows):
             if self._stop.is_set() or (n and self._due()):
                 return False
-            full = os.path.join(str(root), r["path"])
             try:
-                sha = file_hash(full, r["size"])
+                sha = file_hash(os.path.join(str(root), r["path"]), r["size"])
             except OSError:
                 continue
             db.execute("UPDATE media SET sha=? WHERE id=?", (sha, r["id"]))
@@ -556,18 +491,9 @@ def ensure_thumb(mid: int) -> Path | None:
     root = scanner.root()
     if r is None or root is None:
         return None
-    full = os.path.join(str(root), r["path"])
     try:
-        if r["kind"] == 1:
-            poster = imaging.poster_path(mid)
-            if not poster.exists():
-                imaging.make_poster(full, mid, r["duration"])
-            if not poster.exists():
-                return None
-            with Image.open(poster) as im:
-                imaging.save_thumb(im.convert("RGB"), mid)
-        else:
-            imaging.save_thumb(imaging.open_image(full, max_side=imaging.THUMB_SHORT * 2), mid)
+        full = os.path.join(str(root), r["path"])
+        imaging.save_thumb(imaging.frame(full, r["kind"], mid, r["duration"], imaging.THUMB_SHORT * 2), mid)
     except Exception:  # noqa: BLE001
         return None
-    return p if p.exists() else None
+    return p

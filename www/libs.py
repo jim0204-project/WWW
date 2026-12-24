@@ -11,7 +11,7 @@ import os
 import threading
 
 from . import db, faces, imaging
-from .config import cfg, current_lib, use_lib
+from .config import cfg, use_lib
 
 log = logging.getLogger("www.libs")
 
@@ -61,8 +61,7 @@ def _purge(lib_id: int, sc) -> None:
             sc.stop()
             sc.join(120)
         with use_lib(lib_id):
-            mids = [r[0] for r in db.q("SELECT id FROM media")]
-            fids = [r[0] for r in db.q("SELECT id FROM faces")]
+            mids, fids = db.col("SELECT id FROM media"), db.col("SELECT id FROM faces")
         for m in mids:
             imaging.remove_derived(m)
         for f in fids:
@@ -73,6 +72,3 @@ def _purge(lib_id: int, sc) -> None:
         log.exception("清除使用者 %d 的索引時發生錯誤", lib_id)
     from .scanner import scanners
     scanners.request_all()
-
-
-__all__ = ["add", "remove", "check_folder", "inside", "norm", "current_lib"]

@@ -6,6 +6,7 @@ import os
 import re
 import string
 import threading
+from contextlib import contextmanager, suppress
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -14,10 +15,9 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import __version__, categories, dates, db, dupes, faces, facecheck, follow, icloud, imaging, learn, libs, organize, remote, syncer
-from .config import (APP_NAME, FFMPEG, PORT, WEB, WEB_IMAGE_EXT, WEB_VIDEO_EXT, cfg, current_lib,
-                     lib_of_item, use_lib)
-from . import backup, publish
+from . import (__version__, backup, categories, dates, db, dupes, faces, facecheck, follow, icloud, imaging, learn, libs, organize,
+               publish, remote, syncer)
+from .config import APP_NAME, FFMPEG, PORT, WEB, WEB_IMAGE_EXT, WEB_VIDEO_EXT, cfg, current_lib, lib_of_item, use_lib
 from .geo import geocoder
 from .scanner import ensure_thumb, scanner, scanners
 
@@ -25,10 +25,9 @@ log = logging.getLogger("www.server")
 
 app = FastAPI(title=APP_NAME, docs_url=None, redoc_url=None, openapi_url=None)
 
-VIDEO_MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm"}
-IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jpe": "image/jpeg", ".jfif": "image/jpeg",
-              ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
-              ".avif": "image/avif"}
+MIME = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".jpe": "image/jpeg", ".jfif": "image/jpeg",
+        ".png": "image/png", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".avif": "image/avif"}
 DIRECT_CODECS = {"h264", "vp8", "vp9", "av1", "hevc"}
 _thumb_locks = [threading.Lock() for _ in range(32)]
 _preview_sem = threading.Semaphore(4)
@@ -37,9 +36,7 @@ _preview_sem = threading.Semaphore(4)
 # ---------------------------------------------------------------- 安全：只接受本機與自己 tailnet 的請求
 def _host_ok(host: str) -> bool:
     h = host.rsplit(":", 1)[0].strip("[]").lower() if host else ""
-    if h in ("127.0.0.1", "localhost", "::1"):
-        return True
-    if h.endswith(".ts.net"):
+    if h in ("127.0.0.1", "localhost", "::1") or h.endswith(".ts.net"):
         return True
     st = remote.tailscale_status()
     return bool(h) and h in {st.get("ip"), (st.get("dns") or "").split(".")[0]}
@@ -96,90 +93,72 @@ async def guard(request: Request, call_next):
     return resp
 
 
+@contextmanager
+def refuse():
+    """功能模組用 ValueError 表示「填的內容不對」、RuntimeError 表示「現在不能做」→ 把訊息顯示給使用者。"""
+    try:
+        yield
+    except publish.PublicRepo as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(409, str(e)) from e
+
+
 # ---------------------------------------------------------------- 篩選條件 → SQL
 def build_where(p) -> tuple[str, list]:
     w: list[str] = []
     a: list = []
 
-    def ints(key: str) -> list[int]:
-        out = []
-        for x in (p.get(key) or "").split(","):
-            x = x.strip()
-            if x.lstrip("-").isdigit():
-                out.append(int(x))
-        return out
+    def add(sql: str, *args) -> None:
+        w.append(sql)
+        a.extend(args)
 
-    kind = p.get("kind")
-    if kind in ("image", "video"):
-        w.append("m.kind=?")
-        a.append(0 if kind == "image" else 1)
+    def ints(key: str) -> list[int]:
+        return [int(x) for x in (p.get(key) or "").split(",") if x.strip().lstrip("-").isdigit()]
+
+    if p.get("kind") in ("image", "video"):
+        add("m.kind=?", int(p["kind"] == "video"))
     for key, col in (("y", "m.year"), ("mo", "m.month"), ("d", "m.day")):
-        v = p.get(key)
-        if v and v.isdigit():
-            w.append(f"{col}=?")
-            a.append(int(v))
+        if (p.get(key) or "").isdigit():
+            add(f"{col}=?", int(p[key]))
     if p.get("from"):
-        w.append("m.taken_at >= ?")
-        a.append(p["from"][:10] + " 00:00:00")
+        add("m.taken_at >= ?", p["from"][:10] + " 00:00:00")
     if p.get("to"):
-        w.append("m.taken_at <= ?")
-        a.append(p["to"][:10] + " 23:59:59")
+        add("m.taken_at <= ?", p["to"][:10] + " 23:59:59")
     persons = ints("persons")
-    if persons:
-        if p.get("pmode") == "any":
-            w.append(f"m.id IN (SELECT media_id FROM faces WHERE person_id IN ({','.join('?' * len(persons))}))")
-            a.extend(persons)
-        else:
-            for pid in persons:
-                w.append("m.id IN (SELECT media_id FROM faces WHERE person_id=?)")
-                a.append(pid)
+    for who in [persons] if persons and p.get("pmode") == "any" else [[x] for x in persons]:      # 任一人，或每個人都要有
+        add(f"m.id IN (SELECT media_id FROM faces WHERE person_id IN ({db.marks(who)}))", *who)
     if p.get("cat"):
-        w.append("m.category=?")
-        a.append(p["cat"])
+        add("m.category=?", p["cat"])
     if p.get("faces") == "none":
-        w.append("m.kind=0 AND NOT EXISTS(SELECT 1 FROM faces f WHERE f.media_id=m.id)")
-    places = ints("place")
-    if places:
-        w.append(f"m.place_id IN ({','.join('?' * len(places))})")
-        a.extend(places)
+        add("m.kind=0 AND NOT EXISTS(SELECT 1 FROM faces f WHERE f.media_id=m.id)")
+    if places := ints("place"):
+        add(f"m.place_id IN ({db.marks(places)})", *places)
     if p.get("cc"):
-        if p.get("region") is not None and p.get("region") != "":
-            w.append("m.place_id IN (SELECT id FROM places WHERE cc=? AND region=?)")
-            a.extend([p["cc"], p["region"]])
-        else:
-            w.append("m.place_id IN (SELECT id FROM places WHERE cc=?)")
-            a.append(p["cc"])
+        area = [p["cc"]] + ([p["region"]] if p.get("region") else [])
+        add(f"m.place_id IN (SELECT id FROM places WHERE cc=?{' AND region=?' if len(area) > 1 else ''})", *area)
     if p.get("bbox"):
         try:
             west, south, east, north = (float(x) for x in p["bbox"].split(","))
-            w.append("m.lat BETWEEN ? AND ?")
-            a.extend([south, north])
-            if east - west >= 360:
-                pass
-            elif west <= east:
-                w.append("m.lon BETWEEN ? AND ?")
-                a.extend([west, east])
-            else:
-                w.append("(m.lon >= ? OR m.lon <= ?)")
-                a.extend([west, east])
+            add("m.lat BETWEEN ? AND ?", south, north)
+            if west > east:                 # 跨過國際換日線
+                add("(m.lon >= ? OR m.lon <= ?)", west, east)
+            elif east - west < 360:
+                add("m.lon BETWEEN ? AND ?", west, east)
         except ValueError:
             pass
-    gps = p.get("gps")
-    if gps == "1":
-        w.append("m.lat IS NOT NULL")
-    elif gps == "0":
-        w.append("m.lat IS NULL")
+    if p.get("gps") in ("0", "1"):
+        add(f"m.lat IS {'NOT ' if p['gps'] == '1' else ''}NULL")
     if p.get("src") == "mtime":
-        w.append("m.taken_src='mtime'")
+        add("m.taken_src='mtime'")
     elif p.get("src") == "auto":
-        w.append(f"m.taken_src IN {dates.AUTO}")
+        add(f"m.taken_src IN {dates.AUTO}")
     if p.get("batch"):                      # 同一分鐘整批存檔、沒有拍攝時間的
-        w.append(f"m.taken_at BETWEEN ? AND ? AND m.taken_src IN {dates.GUESSED}")
-        a.extend([p["batch"][:16], p["batch"][:16] + ":99"])
-    q = (p.get("q") or "").strip()
-    if q:
-        w.append("m.path LIKE ? ESCAPE '\\'")
-        a.append("%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+        add(f"m.taken_at BETWEEN ? AND ? AND m.taken_src IN {dates.GUESSED}", p["batch"][:16], p["batch"][:16] + ":99")
+    if q := (p.get("q") or "").strip():
+        add("m.path LIKE ? ESCAPE '\\'", "%" + re.sub(r"([\\%_])", r"\\\1", q) + "%")
     return (" WHERE " + " AND ".join(w)) if w else "", a
 
 
@@ -195,32 +174,16 @@ def _media_path(mid: int) -> tuple[dict, str]:
 
 
 # ---------------------------------------------------------------- 頁面與靜態檔
-@app.get("/")
-def index():
-    return FileResponse(WEB / "index.html", media_type="text/html")
+def _page(url: str, file: str, mime: str) -> None:
+    app.add_api_route(url, lambda: FileResponse(WEB / file, media_type=mime), methods=["GET"])
 
 
-@app.get("/manifest.webmanifest")
-def manifest():
-    return FileResponse(WEB / "manifest.webmanifest", media_type="application/manifest+json")
-
-
-@app.get("/sw.js")
-def sw():
-    return FileResponse(WEB / "sw.js", media_type="text/javascript")
-
-
-@app.get("/favicon.ico")
-def favicon():
-    return FileResponse(WEB / "icons" / "favicon.ico", media_type="image/x-icon")
-
-
-@app.get("/apple-touch-icon.png")
-@app.get("/apple-touch-icon-precomposed.png")
-def apple_icon():
-    return FileResponse(WEB / "icons" / "apple-touch-icon.png", media_type="image/png")
-
-
+_page("/", "index.html", "text/html")
+_page("/manifest.webmanifest", "manifest.webmanifest", "application/manifest+json")
+_page("/sw.js", "sw.js", "text/javascript")
+_page("/favicon.ico", "icons/favicon.ico", "image/x-icon")
+_page("/apple-touch-icon.png", "icons/apple-touch-icon.png", "image/png")
+_page("/apple-touch-icon-precomposed.png", "icons/apple-touch-icon.png", "image/png")
 app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 
 
@@ -237,9 +200,8 @@ def status():
         "libraries": [{"id": x["id"], "name": x["name"], "photo_dir": x["photo_dir"]} for x in cfg.libraries()],
         "photo_dir": str(pd) if pd else "",
         "dir_ok": bool(pd and pd.is_dir()),
-        "counts": {**dict(c), "faces": db.val("SELECT COUNT(*) FROM faces", default=0),
-                   "persons": db.val("SELECT COUNT(*) FROM persons WHERE hidden=0", default=0),
-                   "named": db.val("SELECT COUNT(*) FROM persons WHERE name IS NOT NULL AND name!=''", default=0)},
+        "counts": {**dict(c), "faces": db.count("faces"), "persons": db.count("persons WHERE hidden=0"),
+                   "named": db.count("persons WHERE name != ''")},
         "scan": scanner.state,
         "organize_running": organize.st()["running"],
         "features": {"faces": faces.engine.available, "faces_error": faces.engine.error,
@@ -258,39 +220,38 @@ class SettingsIn(BaseModel):
     geo_auto_download: bool | None = None
 
 
-def _clean_folder(path: str, lib: int | None) -> str:
+def _clean_folder(path: str, own: str = "不能選擇本程式自己的資料夾") -> str:
     p = path.strip().strip('"')
     if not p:
         return ""
     if not os.path.isdir(p):
         raise HTTPException(400, "找不到這個資料夾，請確認路徑")
-    p = os.path.abspath(p)
     if libs.inside(p, WEB.parent):
-        raise HTTPException(400, "不能選擇本程式自己的資料夾")
-    try:
-        libs.check_folder(p, lib)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+        raise HTTPException(400, own)
+    return os.path.abspath(p)
+
+
+def _photo_folder(path: str, lib: int | None) -> str:
+    p = _clean_folder(path)
+    if p:
+        with refuse():
+            libs.check_folder(p, lib)
     return p
 
 
 @app.post("/api/settings")
 def set_settings(s: SettingsIn):
-    kw = {}
-    if s.photo_dir is not None:
+    kw = s.model_dump(exclude_none=True)
+    if not kw:
+        return {"ok": True}
+    if "photo_dir" in kw:
         if organize.st()["running"]:
             raise HTTPException(409, "正在整理資料夾，請稍後再更換")
-        cfg.set_library(current_lib(), photo_dir=_clean_folder(s.photo_dir, current_lib()))
-        scanners.request_all()
-    if s.faces_enabled is not None:
-        kw["faces_enabled"] = s.faces_enabled
-    if s.rescan_minutes is not None:
-        kw["rescan_minutes"] = max(1, min(1440, s.rescan_minutes))
-    if s.geo_auto_download is not None:
-        kw["geo_auto_download"] = s.geo_auto_download
-    if kw:
-        cfg.set(**kw)
-        scanners.request_all()
+        cfg.set_library(current_lib(), photo_dir=_photo_folder(kw.pop("photo_dir"), current_lib()))
+    if "rescan_minutes" in kw:
+        kw["rescan_minutes"] = max(1, min(1440, kw["rescan_minutes"]))
+    cfg.set(**kw)
+    scanners.request_all()
     return {"ok": True}
 
 
@@ -312,29 +273,31 @@ def _clean_name(name: str, lib: int | None) -> str:
 @app.post("/api/libraries")
 def library_add(body: LibraryIn):
     name = _clean_name(body.name, None)
-    p = _clean_folder(body.photo_dir, None)
+    p = _photo_folder(body.photo_dir, None)
     if not p:
         raise HTTPException(400, "請選擇照片資料夾")
     return {"ok": True, "id": libs.add(name, p)["id"]}
 
 
-@app.post("/api/libraries/{lib_id}/rename")
-def library_rename(lib_id: int, body: LibraryIn):
+def _library(lib_id: int) -> None:
     if cfg.library(lib_id) is None:
         raise HTTPException(404, "找不到這位使用者")
+
+
+@app.post("/api/libraries/{lib_id}/rename")
+def library_rename(lib_id: int, body: LibraryIn):
+    _library(lib_id)
     cfg.set_library(lib_id, name=_clean_name(body.name, lib_id))
     return {"ok": True}
 
 
 @app.post("/api/libraries/{lib_id}/remove")
 def library_remove(lib_id: int):
-    if cfg.library(lib_id) is None:
-        raise HTTPException(404, "找不到這位使用者")
+    _library(lib_id)
     if len(cfg.libraries()) < 2:
         raise HTTPException(400, "至少要保留一位使用者")
-    with use_lib(lib_id):
-        if organize.st()["running"] or syncer.job().running:
-            raise HTTPException(409, "這位使用者正在整理或同步，請稍後再移除")
+    if _working(lib_id):
+        raise HTTPException(409, "這位使用者正在整理或同步，請稍後再移除")
     libs.remove(lib_id)
     return {"ok": True}
 
@@ -351,10 +314,9 @@ def fs_list(path: str = ""):
     if not path:
         drives = [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
         home = os.path.expanduser("~")
-        quick = [p for p in (os.path.join(home, "Pictures"), os.path.join(home, "Videos"),
-                             os.path.join(home, "Desktop"), os.path.join(home, "Downloads")) if os.path.isdir(p)]
         return {"path": "", "parent": None, "dirs": [{"name": d, "path": d} for d in drives],
-                "quick": [{"name": os.path.basename(q), "path": q} for q in quick]}
+                "quick": [{"name": n, "path": p} for n in ("Pictures", "Videos", "Desktop", "Downloads")
+                          if os.path.isdir(p := os.path.join(home, n))]}
     path = os.path.abspath(path)
     if not os.path.isdir(path):
         raise HTTPException(400, "找不到這個資料夾")
@@ -362,11 +324,9 @@ def fs_list(path: str = ""):
     try:
         with os.scandir(path) as it:
             for e in it:
-                try:
+                with suppress(OSError):
                     if e.is_dir() and not e.name.startswith(("$", ".")) and e.name != "System Volume Information":
                         dirs.append({"name": e.name, "path": e.path})
-                except OSError:
-                    continue
     except OSError as e:
         raise HTTPException(400, f"無法讀取：{e.strerror}") from e
     dirs.sort(key=lambda d: d["name"].lower())
@@ -378,9 +338,9 @@ def fs_list(path: str = ""):
 @app.get("/api/dates")
 def date_check():
     return {"suggest": dates.suggestions(), "batches": dates.batches(),
-            "guessed": db.val(f"SELECT COUNT(*) FROM media WHERE taken_src IN {dates.GUESSED}", default=0),
-            "auto": db.val(f"SELECT COUNT(*) FROM media WHERE taken_src IN {dates.AUTO}", default=0),
-            "rough": db.val("SELECT COUNT(*) FROM media WHERE taken_src IN ('about','era')", default=0)}
+            "guessed": db.count(f"media WHERE taken_src IN {dates.GUESSED}"),
+            "auto": db.count(f"media WHERE taken_src IN {dates.AUTO}"),
+            "rough": db.count("media WHERE taken_src IN ('about','era')")}
 
 
 class DatesIn(BaseModel):
@@ -424,14 +384,12 @@ def icloud_do(action: str, body: ICloudIn):
         return {"ok": True}
     if organize.any_running():
         raise HTTPException(409, "正在整理資料夾，請完成後再試")
-    try:
+    with refuse():
         if action == "scan":
             j.start(body.path)
             return {"ok": True}
         if action == "apply":
             return {"ok": True, "count": j.apply(body.ids)}
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
     raise HTTPException(404, "沒有這個動作")
 
 
@@ -472,7 +430,7 @@ def media_list(request: Request, offset: int = 0, limit: int = 240):
 def media_ids(request: Request):
     """符合篩選條件的全部編號與大小（全選用）。"""
     where, args = build_where(request.query_params)
-    return {"ids": [[r[0], r[1]] for r in db.q(f"SELECT m.id, m.size FROM media m{where}", args)]}
+    return {"ids": [list(r) for r in db.q(f"SELECT m.id, m.size FROM media m{where}", args)]}
 
 
 @app.get("/api/media/{mid}")
@@ -481,47 +439,43 @@ def media_detail(mid: int):
     if r is None:
         raise HTTPException(404, "找不到這個項目")
     d = dict(r)
-    d.pop("dhash", None)
-    place = None
-    if d.get("place_id"):
-        pr = db.q1("SELECT cc, country, region, city FROM places WHERE id=?", (d["place_id"],))
-        place = dict(pr) if pr else None
-    d["place"] = place
+    d.pop("dhash")
+    place = db.q1("SELECT cc, country, region, city FROM places WHERE id=?", (d["place_id"],))
+    d["place"] = dict(place) if place else None
     d["category_name"] = categories.NAMES.get(d.get("category") or "", "")
     d["faces"] = [dict(f) for f in db.q(
         "SELECT f.id, f.x, f.y, f.w, f.h, f.person_id, p.name FROM faces f LEFT JOIN persons p ON p.id=f.person_id "
         "WHERE f.media_id=? ORDER BY f.x", (mid,))]
-    ext = d["ext"]
     if d["kind"] == 1:
-        d["play"] = "direct" if ext in WEB_VIDEO_EXT and (d.get("vcodec") or "") in DIRECT_CODECS else "transcode"
+        d["play"] = "direct" if d["ext"] in WEB_VIDEO_EXT and (d.get("vcodec") or "") in DIRECT_CODECS else "transcode"
     else:
-        d["web"] = ext in WEB_IMAGE_EXT
+        d["web"] = d["ext"] in WEB_IMAGE_EXT
     return d
+
+
+def _made(key: int, path, make, mime: str, missing: str) -> FileResponse:
+    """縮圖之類的衍生檔：還沒有就先做出來（同一個不要重複做），瀏覽器可以保留 30 天。"""
+    if not path.exists():
+        with _thumb_locks[key % len(_thumb_locks)]:
+            if not path.exists():
+                make()
+    if not path.exists():
+        raise HTTPException(404, missing)
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, max-age=2592000"})
 
 
 @app.get("/thumb/{mid}")
 def thumb(mid: int):
-    p = imaging.thumb_path(mid)
-    if not p.exists():
-        with _thumb_locks[mid % len(_thumb_locks)]:
-            p2 = ensure_thumb(mid)
-        if p2 is None:
-            raise HTTPException(404, "無法產生縮圖")
-        p = p2
-    return FileResponse(p, media_type="image/webp", headers={"Cache-Control": "private, max-age=2592000"})
+    return _made(mid, imaging.thumb_path(mid), lambda: ensure_thumb(mid), "image/webp", "無法產生縮圖")
 
 
 @app.get("/poster/{mid}")
 def poster(mid: int):
-    p = imaging.poster_path(mid)
-    if not p.exists():
+    def make() -> None:
         r, full = _media_path(mid)
-        with _thumb_locks[mid % len(_thumb_locks)]:
-            if not p.exists():
-                imaging.make_poster(full, mid, r.get("duration"))
-    if not p.exists():
-        raise HTTPException(404, "無法產生影片封面")
-    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000"})
+        imaging.make_poster(full, mid, r["duration"])
+
+    return _made(mid, imaging.poster_path(mid), make, "image/jpeg", "無法產生影片封面")
 
 
 @app.get("/img/{mid}")
@@ -544,10 +498,9 @@ def image_view(mid: int, w: int = 2048):
 @app.get("/orig/{mid}")
 def original(mid: int, dl: int = 0):
     r, full = _media_path(mid)
-    mime = IMAGE_MIME.get(r["ext"]) or VIDEO_MIME.get(r["ext"]) or "application/octet-stream"
     if dl:
         return FileResponse(full, media_type="application/octet-stream", filename=r["name"])
-    return FileResponse(full, media_type=mime)
+    return FileResponse(full, media_type=MIME.get(r["ext"], "application/octet-stream"))
 
 
 @app.get("/video/{mid}")
@@ -560,13 +513,13 @@ def video(mid: int, t: int = 0):
         if not out.exists():
             raise HTTPException(404, "尚未轉檔")
         return FileResponse(out, media_type="video/mp4")
-    return FileResponse(full, media_type=VIDEO_MIME.get(r["ext"], "application/octet-stream"))
+    return FileResponse(full, media_type=MIME.get(r["ext"], "application/octet-stream"))
 
 
 @app.post("/api/video/{mid}/prepare")
 def video_prepare(mid: int):
     r, full = _media_path(mid)
-    return imaging.transcoder.start(mid, full, r.get("duration"))
+    return imaging.transcoder.start(mid, full, r["duration"])
 
 
 @app.get("/api/video/{mid}/status")
@@ -595,6 +548,13 @@ def _person_rows(where: str = "", args=()) -> list[dict]:
     return out
 
 
+def _person(pid: int) -> dict:
+    rows = _person_rows("WHERE p.id=?", (pid,))
+    if not rows:
+        raise HTTPException(404, "找不到這個人物")
+    return rows[0]
+
+
 _FREE = "person_id IS NULL AND guess IS NULL AND locked=0"
 LOOSE = {"loose": f"{_FREE} AND {facecheck.CLEAR_SQL} AND COALESCE(fake, 0) < {facecheck.FAKE_FACE}",
          "weak": f"{_FREE} AND NOT ({facecheck.CLEAR_SQL})",
@@ -605,37 +565,28 @@ LOOSE = {"loose": f"{_FREE} AND {facecheck.CLEAR_SQL} AND COALESCE(fake, 0) < {f
 def persons():
     rows = _person_rows()
     rows.sort(key=lambda p: (0 if p["name"] else 1, -p["count"]))
-    ask = {r[0]: r[1] for r in db.q("SELECT COALESCE(guess, hint) p, COUNT(*) FROM faces WHERE guess IS NOT NULL OR "
+    ask = {p: n for p, n in db.q("SELECT COALESCE(guess, hint) p, COUNT(*) FROM faces WHERE guess IS NOT NULL OR "
                                     "(hint IS NOT NULL AND person_id IS NULL) GROUP BY p")}
     for p in rows:
         p["unsure"] = ask.get(p["id"], 0)
-    return {"persons": rows, "loose": db.val(f"SELECT COUNT(*) FROM faces WHERE {LOOSE['loose']}", default=0),
-            "total_faces": db.val("SELECT COUNT(*) FROM faces", default=0)}
+    return {"persons": rows, "loose": db.count(f"faces WHERE {LOOSE['loose']}"), "total_faces": db.count("faces")}
 
 
 @app.get("/api/persons/{pid}")
 def person_detail(pid: int, suggest: int = 1):
-    rows = _person_rows("WHERE p.id=?", (pid,))
-    if not rows:
-        raise HTTPException(404, "找不到這個人物")
-    out = rows[0]
+    out = _person(pid)
     if suggest:
         sug = faces.suggestions(pid)
-        covers = {p["id"]: p for p in _person_rows()} if any(s["type"] == "person" for s in sug) else {}
+        others = {p["id"]: p for p in _person_rows()} if any(s["type"] == "person" for s in sug) else {}
         for s in sug:
-            if s["type"] == "person":
-                p = covers.get(s["id"])
-                s["cover"] = p["cover"] if p else None
-                s["count"] = p["count"] if p else s["count"]
-            else:
-                s["cover"] = s["id"]
-        out["suggestions"] = [s for s in sug if s.get("cover")]
+            p = others.get(s["id"], s) if s["type"] == "person" else {"cover": s["id"], "count": s["count"]}
+            s.update(cover=p.get("cover"), count=p["count"])
+        out["suggestions"] = [s for s in sug if s["cover"]]
     near = learn.linked(pid)
-    who = [pid, *near]
     out["evidence"] = learn.evidence(pid)
     out["linked"] = [{"id": r["id"], "name": r["name"] or "未命名"} for r in db.q(
-        f"SELECT id, name FROM persons WHERE id IN ({','.join('?' * len(near))})", near)] if near else []
-    out["unsure"] = db.val(f"SELECT COUNT(*) FROM faces WHERE {follow.unsure_where(who)}", default=0)
+        f"SELECT id, name FROM persons WHERE id IN ({db.marks(near)})", near)]
+    out["unsure"] = db.count(f"faces WHERE {follow.unsure_where([pid, *near])}")
     u = learn.undo_info()
     out["can_undo_split"] = bool(u and pid in (u["person"], u["other"]))
     return out
@@ -652,7 +603,7 @@ def person_merge(body: MergeIn):
         faces.merge_persons(body.sources, body.target)
         faces.cluster_pass()
 
-    src = [r[0] for r in db.q(f"SELECT id FROM faces WHERE person_id IN ({','.join(str(int(i)) for i in body.sources)})")]
+    src = db.col(f"SELECT id FROM faces WHERE person_id IN ({db.marks(body.sources)})", body.sources)
     _, more = follow.act(run, src, body.target)
     return {"ok": True, **more}
 
@@ -681,7 +632,7 @@ class PersonIn(BaseModel):
 
 @app.post("/api/persons/{pid}")
 def person_update(pid: int, body: PersonIn):
-    if db.q1("SELECT id FROM persons WHERE id=?", (pid,)) is None:
+    if not db.count("persons WHERE id=?", (pid,)):
         raise HTTPException(404, "找不到這個人物")
     final = pid
     if body.name is not None:
@@ -689,7 +640,7 @@ def person_update(pid: int, body: PersonIn):
         if body.name.strip():
             faces.cluster_pass()
     if body.hidden is not None:
-        db.execute("UPDATE persons SET hidden=? WHERE id=?", (1 if body.hidden else 0, final))
+        db.execute("UPDATE persons SET hidden=? WHERE id=?", (int(body.hidden), final))
     if body.nonhuman is not None:
         facecheck.set_nonhuman(final, body.nonhuman)
     if body.cover is not None:
@@ -711,10 +662,8 @@ def person_unsure(pid: int, limit: int = 300):
 
 @app.post("/api/persons/{pid}/split")
 def person_split(pid: int):
-    try:
+    with refuse():
         return learn.split(pid)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
 
 
 class SplitIn(BaseModel):
@@ -728,18 +677,14 @@ def person_split_apply(pid: int, body: SplitIn):
     name = body.name.strip()
     if not name or body.keep not in ("a", "b"):
         raise HTTPException(400, "請輸入另一個人的名字")
-    try:
+    with refuse():
         return {"ok": True, **faces.split_person(pid, body.token, body.keep, name)}
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
 
 
 @app.post("/api/persons/split/undo")
 def person_split_undo():
-    try:
+    with refuse():
         return {"ok": True, "faces": faces.undo_split()}
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
 
 
 @app.get("/api/persons/{pid}/faces")
@@ -755,8 +700,7 @@ def loose_faces(offset: int = 0, limit: int = 300, kind: str = "loose"):
     rows = db.q(f"SELECT id, media_id FROM faces WHERE {where} "
                 "ORDER BY (score * MIN(size_px, 200)) DESC LIMIT ? OFFSET ?", (limit, offset))
     return {"faces": [dict(r) for r in rows],
-            "total": db.val(f"SELECT COUNT(*) FROM faces WHERE {where}", default=0),
-            "counts": {k: db.val(f"SELECT COUNT(*) FROM faces WHERE {w}", default=0) for k, w in LOOSE.items()}}
+            "total": db.count(f"faces WHERE {where}"), "counts": {k: db.count(f"faces WHERE {w}") for k, w in LOOSE.items()}}
 
 
 @app.get("/api/faces/{fid}")
@@ -766,7 +710,7 @@ def face_detail(fid: int):
               "JOIN media m ON m.id=f.media_id WHERE f.id=?", (fid,))
     if r is None:
         raise HTTPException(404, "這張臉的照片已經不在了")
-    return {"id": fid, "item": list(r)[:6], "box": list(r)[6:]}
+    return {"id": fid, "item": r[:6], "box": r[6:]}
 
 
 class NameFaceIn(BaseModel):
@@ -776,12 +720,9 @@ class NameFaceIn(BaseModel):
 
 @app.post("/api/faces/name")
 def face_name(body: NameFaceIn):
-    try:
+    with refuse():
         res, more = follow.act(lambda: faces.name_face(body.face_id, body.name), [body.face_id])
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    p = _person_rows("WHERE p.id=?", (res["person_id"],))
-    return {"ok": True, "person": p[0] if p else None, "stats": res["stats"], **more}
+    return {"ok": True, "person": _person(res["person_id"]), "stats": res["stats"], **more}
 
 
 class FacesIn(BaseModel):
@@ -809,8 +750,8 @@ def faces_assign(body: FacesIn):
 
 @app.post("/api/faces/unassign")
 def faces_unassign(body: FacesIn):
-    off = set(body.not_persons or ()) | {r[0] for r in db.q(
-        f"SELECT person_id FROM faces WHERE person_id IS NOT NULL AND id IN ({','.join(str(int(i)) for i in body.face_ids)})")}
+    off = {*(body.not_persons or ()), *db.col(
+        f"SELECT person_id FROM faces WHERE person_id IS NOT NULL AND id IN ({db.marks(body.face_ids)})", body.face_ids)}
     res, more = follow.act(lambda: faces.unassign_faces(body.face_ids, body.not_persons), body.face_ids, off=off)
     return {"ok": True, "learned": res, **more}
 
@@ -818,21 +759,13 @@ def faces_unassign(body: FacesIn):
 @app.post("/api/faces/undo/{token}")
 def faces_undo(token: int):
     """復原最近一次確認 / 排除 / 合併。"""
-    try:
+    with refuse():
         return {"ok": True, "faces": follow.undo(token)}
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
 
 
 @app.get("/face/{fid}")
 def face_crop(fid: int):
-    p = faces.crop_path(fid)
-    if not p.exists():
-        with _thumb_locks[fid % len(_thumb_locks)]:
-            p = faces.ensure_crop(fid)
-    if p is None:
-        raise HTTPException(404, "找不到臉部圖片")
-    return FileResponse(p, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000"})
+    return _made(fid, faces.crop_path(fid), lambda: faces.ensure_crop(fid), "image/jpeg", "找不到臉部圖片")
 
 
 # ---------------------------------------------------------------- 分類
@@ -848,10 +781,8 @@ class CategorySetIn(BaseModel):
 
 @app.post("/api/categories/set")
 def category_set(body: CategorySetIn):
-    try:
+    with refuse():
         return {"ok": True, "count": categories.set_category(body.ids[:100_000], body.category)}
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
 
 
 # ---------------------------------------------------------------- 地點
@@ -865,9 +796,8 @@ def places(request: Request):
         f"FROM media m JOIN places p ON p.id=m.place_id{where}{join}m.lat IS NOT NULL "
         "GROUP BY p.id ORDER BY n DESC", args)
     tot = db.q1(f"SELECT COALESCE(SUM(m.lat IS NOT NULL),0) g, COUNT(*) t FROM media m{where}", args)
-    return {"places": [{"id": r["id"], "cc": r["cc"], "country": r["country"], "region": r["region"],
-                        "city": r["city"], "count": r["n"], "lat": r["lat"], "lon": r["lon"],
-                        "bounds": [r["w"], r["s"], r["e"], r["nn"]], "cover": r["cover"]} for r in rows],
+    return {"places": [{**{k: r[k] for k in ("id", "cc", "country", "region", "city", "lat", "lon", "cover")}, "count": r["n"],
+                        "bounds": [r["w"], r["s"], r["e"], r["nn"]]} for r in rows],
             "with_gps": tot["g"], "total": tot["t"]}
 
 
@@ -887,31 +817,27 @@ def map_clusters(request: Request, zoom: float = 5):
     return {"clusters": [[r["lat"], r["lon"], r["n"], r["cover"], r["w"], r["s"], r["e"], r["nn"]] for r in rows]}
 
 
-@app.get("/api/geo/packs")
-def geo_packs():
-    return {"installed": geocoder.installed(), "pending": geocoder.pending(), "installing": geocoder.installing}
-
-
 # ---------------------------------------------------------------- 整理 / 重複 / 大檔案 / 刪除
 class OrganizeIn(BaseModel):
     include_estimated: bool = True
 
 
-@app.post("/api/organize/preview")
-def organize_preview(body: OrganizeIn):
+def _can_organize() -> None:
     if scanner.root() is None:
         raise HTTPException(400, "尚未設定照片資料夾")
     if scanner.state["phase"] in ("index", "meta"):
         raise HTTPException(409, "正在讀取拍攝資訊，請等掃描完成後再整理")
+
+
+@app.post("/api/organize/preview")
+def organize_preview(body: OrganizeIn):
+    _can_organize()
     return organize.preview(body.include_estimated)
 
 
 @app.post("/api/organize/apply")
 def organize_apply(body: OrganizeIn):
-    if scanner.root() is None:
-        raise HTTPException(400, "尚未設定照片資料夾")
-    if scanner.state["phase"] in ("index", "meta"):
-        raise HTTPException(409, "正在讀取拍攝資訊，請等掃描完成後再整理")
+    _can_organize()
     if not organize.start("apply", body.include_estimated):
         raise HTTPException(409, "整理或同步備份正在進行中，請稍後再試")
     return {"ok": True}
@@ -932,16 +858,14 @@ def organize_status():
 @app.get("/api/dupes")
 def dupes_list(mode: str = "exact"):
     groups = dupes.similar_groups() if mode == "similar" else dupes.exact_groups()
-    pending = db.val("SELECT COUNT(*) FROM media WHERE sha IS NULL AND size IN "
-                     "(SELECT size FROM media GROUP BY size HAVING COUNT(*) > 1)", default=0)
     return {"groups": groups[:500], "total_groups": len(groups), "waste": sum(g["waste"] for g in groups),
-            "hashing": pending, "unprocessed": db.val("SELECT COUNT(*) FROM media WHERE (processed & 1)=0", default=0)}
+            "hashing": db.count("media WHERE sha IS NULL AND size IN (SELECT size FROM media GROUP BY size HAVING COUNT(*) > 1)"),
+            "unprocessed": db.count("media WHERE (processed & 1)=0")}
 
 
 @app.get("/api/large")
 def large_list(kind: str = "", offset: int = 0, limit: int = 100):
-    k = 0 if kind == "image" else 1 if kind == "video" else None
-    return dupes.largest(k, max(0, offset), max(1, min(500, limit)))
+    return dupes.largest({"image": 0, "video": 1}.get(kind), max(0, offset), max(1, min(500, limit)))
 
 
 class DeleteIn(BaseModel):
@@ -996,12 +920,8 @@ def sync_info():
 
 @app.post("/api/sync/compare")
 def sync_compare(body: SyncIn):
-    try:
+    with refuse():
         syncer.start_compare(body.src, body.dst)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-    except RuntimeError as e:
-        raise HTTPException(409, str(e)) from e
     return {"ok": True}
 
 
@@ -1017,10 +937,8 @@ def sync_items(type: str = "missing", offset: int = 0, limit: int = 100, ids: in
 
 @app.post("/api/sync/run")
 def sync_run(body: SyncRunIn):
-    try:
+    with refuse():
         return {"ok": True, "total": syncer.start_run(body.job, body.ids, body.types)}
-    except RuntimeError as e:
-        raise HTTPException(409, str(e)) from e
 
 
 @app.post("/api/sync/cancel")
@@ -1068,8 +986,7 @@ class AutostartIn(BaseModel):
 
 @app.post("/api/autostart")
 def autostart(body: AutostartIn):
-    ok = remote.set_autostart(body.enabled)
-    return {"ok": ok, "enabled": remote.autostart_enabled()}
+    return {"ok": remote.set_autostart(body.enabled), "enabled": remote.autostart_enabled()}
 
 
 @app.post("/api/remote/enable")
@@ -1106,10 +1023,13 @@ def change_port(body: PortIn):
 
 def _idle() -> None:
     """搬檔案、同步到一半時不能重新啟動。"""
-    for x in cfg.libraries():
-        with use_lib(x["id"]):
-            if organize.st()["running"] or syncer.job().running:
-                raise HTTPException(409, "正在整理資料夾或同步備份，請等它完成再試")
+    if any(_working(x["id"]) for x in cfg.libraries()):
+        raise HTTPException(409, "正在整理資料夾或同步備份，請等它完成再試")
+
+
+def _working(lib_id: int) -> bool:
+    with use_lib(lib_id):
+        return organize.st()["running"] or syncer.job().running
 
 
 @app.post("/api/quit")
@@ -1138,14 +1058,7 @@ def backup_info():
 def backup_settings(b: BackupIn):
     kw = {}
     if b.dir is not None:
-        p = b.dir.strip().strip('"')
-        if p:
-            if not os.path.isdir(p):
-                raise HTTPException(400, "找不到這個資料夾，請確認路徑")
-            p = os.path.abspath(p)
-            if libs.inside(p, WEB.parent):
-                raise HTTPException(400, "請選本程式以外的資料夾，最好在另一顆硬碟")
-        kw["backup_dir"] = p
+        kw["backup_dir"] = _clean_folder(b.dir, "請選本程式以外的資料夾，最好在另一顆硬碟")
         backup.state["error"] = None
     if b.days is not None:
         kw["backup_days"] = max(0, min(30, b.days))
@@ -1170,10 +1083,8 @@ class RestoreIn(BaseModel):
 @app.post("/api/backup/restore")
 def backup_restore(b: RestoreIn):
     _idle()
-    try:
+    with refuse():
         backup.prepare_restore(b.name)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
     remote.quit_soon(restart=True)
     return {"ok": True}
 
@@ -1192,16 +1103,11 @@ def publish_info():
 
 @app.post("/api/publish/settings")
 def publish_settings(b: GitHubIn):
-    try:
-        if b.url is not None:
-            try:
-                publish.set_remote(b.url, b.allow_public)
-            except publish.PublicRepo as e:
-                raise HTTPException(409, str(e)) from e
-        if b.auto is not None:
-            cfg.set(github_auto=b.auto)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
+    if b.url is not None:
+        with refuse():
+            publish.set_remote(b.url, b.allow_public)
+    if b.auto is not None:
+        cfg.set(github_auto=b.auto)
     return publish.info()
 
 
@@ -1219,7 +1125,7 @@ def installer_file():
     return FileResponse(p, media_type="application/octet-stream", filename=p.name, headers={"Cache-Control": "no-store"})
 
 
-def serve_forever() -> "object":
+def serve_forever():
     """建立 uvicorn 伺服器物件（由 app.pyw 在背景執行緒啟動）。"""
     import uvicorn
 

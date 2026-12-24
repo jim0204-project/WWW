@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 import re
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 
 from PIL import Image
@@ -39,12 +39,13 @@ _FN_DATE = re.compile(r"(?<!\d)((?:19|20)\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9
 _ISO6709 = re.compile(r"([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)")
 
 
-def _valid(dt: datetime | None) -> datetime | None:
-    if dt is None:
-        return None
-    if dt.year < 1990 or dt > datetime.now() + timedelta(days=2):
-        return None
-    return dt
+def _valid(dt: datetime) -> datetime | None:
+    return dt if dt.year >= 1990 and dt <= datetime.now() + timedelta(days=2) else None
+
+
+def _local(dt: datetime) -> datetime:
+    """帶時區的時間 → 這台電腦時區的時間。"""
+    return dt.astimezone().replace(tzinfo=None)
 
 
 def parse_exif_dt(s) -> datetime | None:
@@ -74,7 +75,7 @@ def from_filename(name: str) -> datetime | None:
     m = _FN_DATE.search(stem)
     if m:
         try:
-            return _valid(datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 12, 0, 0))
+            return _valid(datetime(*(int(x) for x in m.groups()), 12))
         except ValueError:
             pass
     return None
@@ -85,11 +86,7 @@ def _gps_ok(lat, lon) -> bool:
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError):
         return False
-    if math.isnan(lat) or math.isnan(lon):
-        return False
-    if abs(lat) > 90 or abs(lon) > 180:
-        return False
-    return not (abs(lat) < 1e-6 and abs(lon) < 1e-6)
+    return abs(lat) <= 90 and abs(lon) <= 180 and max(abs(lat), abs(lon)) >= 1e-6      # NaN 也不會通過
 
 
 def _dms(v, ref) -> float | None:
@@ -98,9 +95,7 @@ def _dms(v, ref) -> float | None:
         deg = d + m / 60.0 + s / 3600.0
         if isinstance(ref, bytes):
             ref = ref.decode("ascii", "ignore")
-        if str(ref).strip().upper() in ("S", "W"):
-            deg = -deg
-        return deg
+        return -deg if str(ref).strip().upper() in ("S", "W") else deg
     except Exception:  # noqa: BLE001
         return None
 
@@ -111,20 +106,25 @@ def _clean(s) -> str:
     return str(s).replace("\x00", "").strip()
 
 
-_C2PA = re.compile(rb"c2pa\.created.{0,24}?when.{0,6}?(20\d\d)-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?Z", re.S)
+_C2PA = re.compile(rb"c2pa\.created.{0,24}?when.{0,6}?(20\d\d)-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z)", re.S)
+
+
+def _find_dt(path: str, pattern: re.Pattern, limit: int = -1) -> datetime | None:
+    """在檔案內容裡找日期；標示 UTC（Z）的換成這台電腦的時區。"""
+    try:
+        with open(path, "rb") as f:
+            m = pattern.search(f.read(limit))
+        if not m:
+            return None
+        dt = datetime(*(int(x) for x in m.groups()[:6]))
+        return _valid(_local(dt.replace(tzinfo=timezone.utc)) if m.group(7) else dt)
+    except (OSError, ValueError, OverflowError):
+        return None
 
 
 def made_date(path: str) -> datetime | None:
     """AI 產生的圖片多半帶有「內容憑證」（C2PA），裡面記著製作時間（UTC）。"""
-    try:
-        with open(path, "rb") as f:
-            m = _C2PA.search(f.read(400_000))
-        if not m:
-            return None
-        utc = datetime(*(int(x) for x in m.groups()), tzinfo=timezone.utc)
-        return _valid(utc.astimezone().replace(tzinfo=None))
-    except (OSError, ValueError, OverflowError):
-        return None
+    return _find_dt(path, _C2PA, 400_000)
 
 
 _XMP_MADE = re.compile(rb"xmp:CreateDate(?:>|=[\"'])(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.\d+)?(Z?)")
@@ -132,17 +132,7 @@ _XMP_MADE = re.compile(rb"xmp:CreateDate(?:>|=[\"'])(\d{4})-(\d\d)-(\d\d)T(\d\d)
 
 def xmp_made(path: str) -> datetime | None:
     """修圖軟體存檔時會把 EXIF 日期蓋成修圖那天，但原始的建立時間還留在 XMP 裡。"""
-    try:
-        with open(path, "rb") as f:
-            m = _XMP_MADE.search(f.read())
-        if not m:
-            return None
-        dt = datetime(*(int(x) for x in m.groups()[:6]))
-        if m.group(7):
-            dt = dt.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
-        return _valid(dt)
-    except (OSError, ValueError, OverflowError):
-        return None
+    return _find_dt(path, _XMP_MADE)
 
 
 def image_meta(path: str) -> dict:
@@ -179,21 +169,17 @@ def image_meta(path: str) -> dict:
                 # 去掉廠牌重複（例如 "Apple Apple iPhone"）
                 cam = " ".join(p for i, p in enumerate(parts) if p.lower() not in {q.lower() for q in parts[:i]})
                 out["camera"] = cam[:80]
-            if "taken" not in out and ext == ".png":
-                dt = parse_exif_dt(im.info.get("Creation Time"))
-                if dt:
-                    out["taken"], out["src"] = dt, "exif"
+            if "taken" not in out and ext == ".png" and (dt := parse_exif_dt(im.info.get("Creation Time"))):
+                out["taken"], out["src"] = dt, "exif"
     except Exception as e:  # noqa: BLE001
         if ext in RAW_EXT:
             out.update(_raw_meta(path))
         else:
             out["error"] = f"{type(e).__name__}: {e}"[:200]
     if ext in RAW_EXT and "taken" not in out:
-        out.update({k: v for k, v in _raw_meta(path).items() if k not in out})
-    if "taken" not in out and ext in MADE_EXT:
-        dt = made_date(path)
-        if dt:
-            out["taken"], out["src"] = dt, "made"
+        out = {**_raw_meta(path), **out}
+    if "taken" not in out and ext in MADE_EXT and (dt := made_date(path)):
+        out["taken"], out["src"] = dt, "made"
     return out
 
 
@@ -229,69 +215,41 @@ def _raw_meta(path: str) -> dict:
 
 def _parse_video_dt(tags: dict) -> datetime | None:
     # Apple：帶時區的當地時間，直接取當地的時鐘時間
-    s = tags.get("com.apple.quicktime.creationdate")
-    if s:
-        m = re.match(r"(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})", s)
-        if m:
-            try:
-                dt = _valid(datetime(*(int(x) for x in m.groups())))
-                if dt:
-                    return dt
-            except ValueError:
-                pass
+    if dt := parse_exif_dt(tags.get("com.apple.quicktime.creationdate")):
+        return dt
     for key in ("creation_time", "date", "date_recorded", "datetimeoriginal", "creationdate"):
-        s = tags.get(key)
-        if not s:
-            continue
-        s = s.strip()
+        s = (tags.get(key) or "").strip()
         try:
-            iso = s.replace("Z", "+00:00")
-            dt = datetime.fromisoformat(iso)
-            if dt.tzinfo is not None:
-                dt = dt.astimezone().replace(tzinfo=None)   # UTC → 本機時區
-            dt = _valid(dt.replace(microsecond=0))
-            if dt:
-                return dt
-        except ValueError:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            dt = _valid((_local(dt) if dt.tzinfo else dt).replace(microsecond=0))
+        except (ValueError, OSError, OverflowError):
             dt = parse_exif_dt(s)
-            if dt:
-                return dt
+        if dt:
+            return dt
     return None
 
 
 def video_meta(path: str) -> dict:
     out: dict = {}
     if not FFPROBE:
-        out["error"] = "找不到 ffprobe"
-        return out
+        return {"error": "找不到 ffprobe"}
     try:
         r = run([FFPROBE, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", path],
                 timeout=60)
         info = json.loads(r.stdout.decode("utf-8", "ignore") or "{}")
     except Exception as e:  # noqa: BLE001
-        out["error"] = f"ffprobe: {e}"[:200]
-        return out
+        return {"error": f"ffprobe: {e}"[:200]}
     fmt = info.get("format") or {}
     tags = {str(k).lower(): str(v) for k, v in (fmt.get("tags") or {}).items()}
-    vstream = None
-    for s in info.get("streams") or []:
-        if s.get("codec_type") == "video" and (s.get("disposition") or {}).get("attached_pic", 0) != 1:
-            vstream = s
-            break
+    vstream = next((s for s in info.get("streams") or [] if s.get("codec_type") == "video"
+                    and (s.get("disposition") or {}).get("attached_pic", 0) != 1), None)
     if vstream:
         w, h = int(vstream.get("width") or 0), int(vstream.get("height") or 0)
         rot = 0
         stags = {str(k).lower(): str(v) for k, v in (vstream.get("tags") or {}).items()}
-        try:
-            rot = int(float(stags.get("rotate", 0)))
-        except ValueError:
-            rot = 0
-        for sd in vstream.get("side_data_list") or []:
-            if "rotation" in sd:
-                try:
-                    rot = int(float(sd["rotation"]))
-                except (TypeError, ValueError):
-                    pass
+        for v in (stags.get("rotate", 0), *(d["rotation"] for d in vstream.get("side_data_list") or [] if "rotation" in d)):
+            with suppress(TypeError, ValueError):
+                rot = int(float(v))
         if abs(rot) % 180 == 90:
             w, h = h, w
         if w and h:
@@ -299,22 +257,16 @@ def video_meta(path: str) -> dict:
         out["vcodec"] = vstream.get("codec_name")
         for k, v in stags.items():
             tags.setdefault(k, v)
-    try:
-        dur = float(fmt.get("duration") or (vstream or {}).get("duration") or 0)
-        if dur > 0:
+    with suppress(TypeError, ValueError):
+        if (dur := float(fmt.get("duration") or (vstream or {}).get("duration") or 0)) > 0:
             out["duration"] = dur
-    except (TypeError, ValueError):
-        pass
-    dt = _parse_video_dt(tags)
-    if dt:
+    if dt := _parse_video_dt(tags):
         out["taken"], out["src"] = dt, "video"
     for key in ("com.apple.quicktime.location.iso6709", "location", "location-eng"):
-        s = tags.get(key)
-        if s:
-            m = _ISO6709.match(s.strip())
-            if m and _gps_ok(m.group(1), m.group(2)):
-                out["lat"], out["lon"] = float(m.group(1)), float(m.group(2))
-                break
+        m = _ISO6709.match(tags.get(key, "").strip())
+        if m and _gps_ok(*m.groups()):
+            out["lat"], out["lon"] = float(m.group(1)), float(m.group(2))
+            break
     cam = " ".join(x for x in (tags.get("com.apple.quicktime.make", ""), tags.get("com.apple.quicktime.model", "")) if x)
     if cam:
         out["camera"] = cam[:80]
@@ -328,8 +280,7 @@ def extract(path: str, kind: int, st: os.stat_result | None = None) -> dict:
     st = st or os.stat(path)
     out = video_meta(path) if kind == 1 else image_meta(path)
     if "taken" not in out:
-        dt = from_filename(os.path.basename(path))
-        if dt:
+        if dt := from_filename(os.path.basename(path)):
             out["taken"], out["src"] = dt, "filename"
         else:
             try:
@@ -338,7 +289,3 @@ def extract(path: str, kind: int, st: os.stat_result | None = None) -> dict:
                 out["taken"] = datetime(2000, 1, 1)
             out["src"] = "mtime"
     return out
-
-
-def utc_to_local(s: str) -> datetime:
-    return datetime.fromisoformat(s).replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)

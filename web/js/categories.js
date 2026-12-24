@@ -1,5 +1,5 @@
 // 分類：自動建立的種類（截圖、發票、文件…），供瀏覽、批次刪除與修正
-import { h, icon, get, post, num, fmtBytes, toast, modal, on, frozen } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, toast, attempt, modal, on, frozen, pageHead, emptyBox, mosaic } from './ui.js';
 import { MediaGrid, filterBar } from './grid.js';
 import { openViewer } from './viewer.js';
 import { selectMode } from './select.js';
@@ -15,13 +15,12 @@ export async function categoriesView(view) {
     if (!alive) return;
     const left = Math.max(0, d.images - d.done), top = view.scrollTop;
     page.replaceChildren(
-      frozen(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '分類'),
+      frozen(pageHead('分類',
         h('p', {}, !d.available ? '還沒有分類模型。再執行一次「時地人安裝檔」，在「模型與資料」那一步勾選分類模型就會補上。'
-          : left ? `已分析 ${num(d.done)} / ${num(d.images)} 張照片，結果會持續增加` : `依照片內容自動分成 ${num(d.categories.length)} 類，全部在這台電腦上辨識`)))),
+          : left ? `已分析 ${num(d.done)} / ${num(d.images)} 張照片，結果會持續增加` : `依照片內容自動分成 ${num(d.categories.length)} 類，全部在這台電腦上辨識`))),
       d.categories.length ? h('div', { class: 'cats' }, d.categories.map((c) => h('a', { class: 'cat', href: `#/category/${c.key}` },
-        h('span', { class: `mosaic n${Math.min(4, c.covers.length)}` }, c.covers.map((id) => h('img', { src: `/thumb/${id}`, loading: 'lazy', alt: '' }))),
-        h('b', {}, c.name), h('small', {}, `${num(c.count)} 張・${fmtBytes(c.bytes)}`))))
-        : h('div', { class: 'empty', html: `${icon('tag')}<h3>${left ? '還在分析照片' : '還沒有分類'}</h3><div>縮圖與人臉辨識完成後，會自動開始分類</div>` }),
+        mosaic(c.covers), h('b', {}, c.name), h('small', {}, `${num(c.count)} 張・${fmtBytes(c.bytes)}`))))
+        : emptyBox('tag', left ? '還在分析照片' : '還沒有分類', '縮圖與人臉辨識完成後，會自動開始分類'),
       d.small ? h('p', { class: 'sub' }, `另有 ${num(d.small)} 張屬於數量較少（不到 ${d.least} 張）的種類，暫不建立分類。`) : null);
     view.scrollTop = top;
     if (left) timer = setTimeout(draw, 20000);
@@ -55,13 +54,13 @@ export async function categoryView(view, key) {
   const picking = selectMode({ grid, button: selBtn, bar,
     extra: (ids) => [h('button', { class: 'btn', disabled: !ids.length, onclick: () => move(ids), html: `${icon('tag')}改分類` })] });
   function move(ids) {
-    const go = async (k) => {
+    const go = (k) => {
       m.close();
-      try {
+      attempt(async () => {
         await post('/api/categories/set', { ids, category: k });
         toast(k ? `已改到「${d.names[k]}」` : '已移出分類', 'ok');
         picking.stop(); grid.reload(true);
-      } catch (e) { toast(e.message, 'err'); }
+      });
     };
     const m = modal({
       title: `${num(ids.length)} 張照片改到哪一類？`,

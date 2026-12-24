@@ -11,8 +11,6 @@ from . import remote
 from .config import APP_NAME, WEB, cfg
 
 log = logging.getLogger("www.tray")
-
-
 _icon = None
 
 

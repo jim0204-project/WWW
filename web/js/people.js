@@ -1,23 +1,25 @@
 // 人物（Who）：人物清單、單一人物、零散的臉
-import { h, icon, get, post, num, toast, modal, confirmDialog, promptDialog, on, frozen, learnToast } from './ui.js';
+import { h, icon, get, post, num, toast, attempt, modal, confirmDialog, promptDialog, on, frozen, learnToast, pageHead, emptyBox, segmented, personCard, rangeSelect, boxStyle } from './ui.js';
 import { MediaGrid, filterBar, warmGrid, gridSkeleton } from './grid.js';
-import { openViewer, staticSource, nameFaceDialog, knownNames, pickPerson } from './viewer.js';
+import { openViewer, staticSource, nameFaceDialog, knownNames, pickPerson, personOf } from './viewer.js';
 
 const seen = new Map();   // 清單上看過的人物：點進去時先顯示頭像與名字
 const SMALL = 3;   // 出現次數少於這個數字的未命名人物先收起來
 
-function personCard(p, onClick) {
-  return h('div', { class: `person ${p.name ? 'named' : ''}`, onclick: onClick },
-    h('img', { class: 'avatar', src: `/face/${p.cover}`, loading: 'lazy', alt: '' }),
-    p.name ? h('b', {}, p.name) : h('span', { class: 'unnamed' }, '＋ 命名'),
-    h('small', {}, `${num(p.count)} 張`),
-    p.name && p.unsure ? h('span', { class: 'askbadge', title: `有 ${num(p.unsure)} 張臉待確認` }, `？${num(p.unsure)}`) : null);
+function card(p) {
+  const el = personCard(p, () => { location.hash = `#/who/${p.id}`; }, h('span', { class: 'unnamed' }, '＋ 命名'));
+  if (p.name && p.unsure) el.append(h('span', { class: 'askbadge', title: `有 ${num(p.unsure)} 張臉待確認` }, `？${num(p.unsure)}`));
+  return el;
 }
+const people = (list) => h('div', { class: 'people' }, list.map(card));
+const backBtn = () => h('a', { class: 'btn icon ghost', href: '#/who', 'aria-label': '返回', html: icon('back') });
+const moreRow = (marginTop, onclick, text) => h('div', { style: { textAlign: 'center', marginTop } }, h('button', { class: 'btn', onclick }, text));
 
 export async function peopleView(view) {
   const page = h('div', { class: 'page' });
   view.replaceChildren(page);
-  let showAll = false, showHidden = false, showFake = false, alive = true;
+  let showAll = false, alive = true;
+  const opened = new Set();                                  // 展開了哪幾區（預設收起來的）
 
   async function draw() {
     let data, st;
@@ -32,43 +34,32 @@ export async function peopleView(view) {
     const big = unnamed.filter((p) => p.count >= SMALL);
     const scanning = ['process', 'cluster', 'quality', 'judge'].includes(st.scan.phase);
     page.replaceChildren(
-      frozen(h('div', { class: 'page-head' },
-        h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '人物'),
-          h('p', {}, `已辨識 ${num(data.total_faces)} 張臉，分成 ${num(named.length + unnamed.length)} 位人物${scanning ? '（人臉辨識進行中，結果會持續增加）' : ''}`)),
-        h('div', { class: 'row' },
-          data.loose ? h('a', { class: 'btn', href: '#/who/loose', html: `${icon('face')}零散的臉 ${num(data.loose)}` }) : null))),
-    );
+      frozen(pageHead('人物',
+        h('p', {}, `已辨識 ${num(data.total_faces)} 張臉，分成 ${num(named.length + unnamed.length)} 位人物${scanning ? '（人臉辨識進行中，結果會持續增加）' : ''}`),
+        h('div', { class: 'row' }, data.loose ? h('a', { class: 'btn', href: '#/who/loose', html: `${icon('face')}零散的臉 ${num(data.loose)}` }) : null))));
     if (!st.features.faces) {
       page.append(h('div', { class: 'card' }, h('h2', {}, '人臉辨識尚未啟用'), h('p', { class: 'sub' }, st.features.faces_error || '還沒有人臉模型。再執行一次「時地人安裝檔」就能補上。')));
       return;
     }
     if (!ps.length) {
-      page.append(h('div', { class: 'empty', html: `${icon('users')}<h3>${scanning ? '人臉辨識進行中…' : '還沒有辨識出人物'}</h3><div>程式會在背景自動分析每張照片裡的人臉，並把同一個人歸在一起</div>` }));
+      page.append(emptyBox('users', scanning ? '人臉辨識進行中…' : '還沒有辨識出人物', '程式會在背景自動分析每張照片裡的人臉，並把同一個人歸在一起'));
       return;
     }
-    const open = (p) => { location.hash = `#/who/${p.id}`; };
-    if (named.length) {
-      page.append(h('div', { class: 'sec-title' }, `已命名　${named.length}`, h('i')),
-        h('div', { class: 'people' }, named.map((p) => personCard(p, () => open(p)))));
-    }
+    const note = (text) => h('span', { class: 'sub', style: { fontWeight: 500 } }, text);
+    if (named.length) page.append(h('div', { class: 'sec-title' }, `已命名　${named.length}`, h('i')), people(named));
     if (unnamed.length) {
-      page.append(h('div', { class: 'sec-title' }, `未命名　${unnamed.length}`, h('i'),
-        h('span', { class: 'sub', style: { fontWeight: 500 } }, '點一個人就能命名')));
+      page.append(h('div', { class: 'sec-title' }, `未命名　${unnamed.length}`, h('i'), note('點一個人就能命名')));
       // 人數多時先顯示常出現的人，只出現一兩次的收起來
       const collapse = !showAll && unnamed.length > 40;
       const shown = collapse ? (big.length ? big : unnamed.slice(0, 40)) : unnamed;
       const rest = unnamed.length - shown.length;
-      page.append(h('div', { class: 'people' }, shown.map((p) => personCard(p, () => open(p)))));
-      if (rest) page.append(h('div', { style: { textAlign: 'center', marginTop: '14px' } }, h('button', { class: 'btn', onclick: () => { showAll = true; draw(); } }, `顯示其餘 ${rest} 位（出現次數較少）`)));
+      page.append(people(shown), rest ? moreRow('14px', () => { showAll = true; draw(); }, `顯示其餘 ${rest} 位（出現次數較少）`) : null);
     }
-    if (fake.length) {
-      page.append(h('div', { class: 'sec-title' }, h('button', { class: 'btn sm ghost', onclick: () => { showFake = !showFake; draw(); }, html: `${icon(showFake ? 'eyeoff' : 'eye')}卡通、神像、玩偶、動物 ${fake.length}` }), h('i'),
-        h('span', { class: 'sub', style: { fontWeight: 500 } }, '程式判斷不是真人，點進去可以改回來')));
-      if (showFake) page.append(h('div', { class: 'people' }, fake.map((p) => personCard(p, () => open(p)))));
-    }
-    if (hidden.length) {
-      page.append(h('div', { class: 'sec-title' }, h('button', { class: 'btn sm ghost', onclick: () => { showHidden = !showHidden; draw(); }, html: `${icon(showHidden ? 'eyeoff' : 'eye')}已隱藏 ${hidden.length}` }), h('i')));
-      if (showHidden) page.append(h('div', { class: 'people' }, hidden.map((p) => personCard(p, () => open(p)))));
+    for (const [title, list, hint] of [['卡通、神像、玩偶、動物', fake, '程式判斷不是真人，點進去可以改回來'], ['已隱藏', hidden]]) {
+      if (!list.length) continue;
+      const shown = opened.has(title);
+      page.append(h('div', { class: 'sec-title' }, h('button', { class: 'btn sm ghost', onclick: () => { shown ? opened.delete(title) : opened.add(title); draw(); }, html: `${icon(shown ? 'eyeoff' : 'eye')}${title} ${list.length}` }), h('i'),
+        hint ? note(hint) : null), shown ? people(list) : null);
     }
   }
   await draw();
@@ -80,7 +71,7 @@ export async function personView(view, id) {
   warmGrid({ persons: [id] });
   const was = seen.get(id);
   const page = h('div', { class: 'page' },
-    frozen(h('div', { class: 'p-hero' }, h('a', { class: 'btn icon ghost', href: '#/who', 'aria-label': '返回', html: icon('back') }),
+    frozen(h('div', { class: 'p-hero' }, backBtn(),
       was ? h('img', { class: 'avatar', src: `/face/${was.cover}`, alt: '' }) : h('span', { class: 'avatar' }),
       h('div', { class: 'grow' }, h('h1', {}, was ? was.name || '未命名的人物' : '載入中…'), h('div', { class: 'sub' }, was ? `出現在 ${num(was.count)} 張照片影片` : ' ')))),
     gridSkeleton());
@@ -91,7 +82,7 @@ export async function personView(view, id) {
   async function draw() {
     let p;
     try { p = await get(`/api/persons/${id}`); } catch (e) {
-      page.replaceChildren(h('div', { class: 'empty', html: `${icon('users')}<h3>找不到這個人物</h3><div><a href="#/who">回到人物清單</a></div>` }));
+      page.replaceChildren(emptyBox('users', '找不到這個人物', '<a href="#/who">回到人物清單</a>'));
       return;
     }
     if (!alive) return;
@@ -102,12 +93,12 @@ export async function personView(view, id) {
         hint: '如果輸入已經存在的名字，兩個人物會合併在一起。',
       });
       if (!name) return;
-      try {
+      attempt(async () => {
         const r = await post(`/api/persons/${id}`, { name });
         await knownNames(true);
         toast(`已命名為「${name}」`, 'ok');
         if (r.id !== id) location.hash = `#/who/${r.id}`; else draw();
-      } catch (e) { toast(e.message, 'err'); }
+      });
     };
     const merge = async () => {
       const target = await pickPerson(`把「${p.name || '這個人'}」合併到…`, id);
@@ -116,17 +107,16 @@ export async function personView(view, id) {
       learnToast(await post('/api/persons/merge', { sources: [id], target: target.id }), '已合併');
       location.hash = `#/who/${target.id}`;
     };
-    const hide = async () => { await post(`/api/persons/${id}`, { hidden: !p.hidden }); toast(p.hidden ? '已取消隱藏' : '已隱藏，不會出現在人物清單', 'ok'); draw(); };
-
-    const setFake = async () => { await post(`/api/persons/${id}`, { nonhuman: !p.nonhuman }); toast(p.nonhuman ? '已改為真人' : '已移到「卡通、神像、玩偶、動物」', 'ok'); draw(); };
+    const mark = (body, done) => attempt(async () => { await post(`/api/persons/${id}`, body); toast(done, 'ok'); draw(); });
+    const hide = () => mark({ hidden: !p.hidden }, p.hidden ? '已取消隱藏' : '已隱藏，不會出現在人物清單');
+    const setFake = () => mark({ nonhuman: !p.nonhuman }, p.nonhuman ? '已改為真人' : '已移到「卡通、神像、玩偶、動物」');
     const split = () => splitDialog(p, (r) => { toast(`拆分完成：移出 ${num(r.moved)} 張臉，${num(r.unsure)} 張待確認`, 'ok'); tab = r.unsure ? 'unsure' : 'faces'; draw(); });
     const undo = async () => {
       if (!await confirmDialog('復原拆分', '會把上次拆分的臉放回原本的人物。你在拆分後親自指定過的臉不會變動。', { ok: '復原' })) return;
-      try { const r = await post('/api/persons/split/undo', {}); toast(`已復原 ${num(r.faces)} 張臉`, 'ok'); location.hash = '#/who'; } catch (e) { toast(e.message, 'err'); }
+      attempt(async () => { const r = await post('/api/persons/split/undo', {}); toast(`已復原 ${num(r.faces)} 張臉`, 'ok'); location.hash = '#/who'; });
     };
 
-    const hero = h('div', { class: 'p-hero' },
-      h('a', { class: 'btn icon ghost', href: '#/who', 'aria-label': '返回', html: icon('back') }),
+    const hero = h('div', { class: 'p-hero' }, backBtn(),
       h('img', { class: 'avatar', src: p.cover ? `/face/${p.cover}` : '', alt: '' }),
       h('div', { class: 'grow' }, h('h1', {}, p.name || '未命名的人物'), h('div', { class: 'sub' }, `出現在 ${num(p.count)} 張照片影片`)),
       h('div', { class: 'row' },
@@ -147,61 +137,47 @@ export async function personView(view, id) {
 
     let sug = null;
     if (p.suggestions && p.suggestions.length) {
-      const list = h('div', { class: 'list' });
-      for (const s of p.suggestions) {
-        const cell = h('div', { class: 'sg' },
-          h('img', { src: `/face/${s.cover}`, loading: 'lazy', alt: '', title: '點一下看照片', onclick: async () => {
-            try {
-              if (s.type === 'person') {
-                const d = await get('/api/media', { persons: s.id, limit: 200 });
-                if (d.items.length) openViewer(staticSource(d.items), 0, { mark: (f) => f.person_id === s.id });
-              } else await openFace(s.id);
-            } catch (e) { toast(e.message, 'err'); }
-          } }),
-          s.type === 'person' ? `${num(s.count)} 張` : '1 張臉',
-          h('div', { class: 'yn' },
-            h('button', { class: 'y', onclick: async () => {
-              cell.classList.add('busy');
-              try {
-                learnToast(s.type === 'person' ? await post('/api/persons/merge', { sources: [s.id], target: id })
-                  : await post('/api/faces/assign', { face_ids: [s.id], person_id: id }), '已加入');
-                redraw();
-              } catch (e) { cell.classList.remove('busy'); toast(e.message, 'err'); }
-            } }, '是'),
-            h('button', { class: 'n', onclick: async () => {
-              cell.classList.add('busy');
-              try {
-                const r = await post('/api/persons/reject', s.type === 'person' ? { person: id, other: s.id } : { person: id, face: s.id });
-                if (r.undo) learnToast(r, '已排除');
-                redraw();
-              } catch (e) { cell.classList.remove('busy'); toast(e.message, 'err'); }
-            } }, '不是')),
-          h('button', { class: 'who', onclick: async () => {
-            const t = await pickPerson('這是哪一位？', id, { allowNew: true, face: s.type === 'person' ? s.cover : s.id });
-            if (t?.deleted) { redraw(); return; }
-            if (!t) return;
-            cell.classList.add('busy');
-            try {
-              const to = t.name || '未命名';
-              let r;
-              if (s.type !== 'person') r = await post('/api/faces/assign', { face_ids: [s.id], not_persons: [id], ...(t.id ? { person_id: t.id } : { name: t.name }) });
-              else if (t.id) r = await post('/api/persons/merge', { sources: [s.id], target: t.id });
-              else { await post('/api/persons/reject', { person: id, other: s.id }); r = await post(`/api/persons/${s.id}`, { name: t.name }); }
-              if (!t.id) await knownNames(true);
-              learnToast(r, s.type === 'person' ? `這 ${num(s.count)} 張已歸到「${to}」` : `已指定為「${to}」`);
-              redraw();
-            } catch (e) { cell.classList.remove('busy'); toast(e.message, 'err'); }
-          } }, '指定是誰'));
-        list.append(cell);
-      }
+      const list = h('div', { class: 'list' }, p.suggestions.map((s) => {
+        const group = s.type === 'person';                   // 一位未命名的人物，或單獨一張臉
+        const run = async (fn) => { cell.classList.add('busy'); if (await attempt(fn)) redraw(); else cell.classList.remove('busy'); };
+        const look = () => attempt(async () => {
+          if (!group) { await openFace(s.id); return; }
+          const d = await get('/api/media', { persons: s.id, limit: 200 });
+          if (d.items.length) openViewer(staticSource(d.items), 0, { mark: (f) => f.person_id === s.id });
+        });
+        const yes = () => run(async () => learnToast(group ? await post('/api/persons/merge', { sources: [s.id], target: id })
+          : await post('/api/faces/assign', { face_ids: [s.id], person_id: id }), '已加入'));
+        const no = () => run(async () => {
+          const r = await post('/api/persons/reject', { person: id, [group ? 'other' : 'face']: s.id });
+          if (r.undo) learnToast(r, '已排除');
+        });
+        const other = async () => {
+          const t = await pickPerson('這是哪一位？', id, { allowNew: true, face: group ? s.cover : s.id });
+          if (t?.deleted) { redraw(); return; }
+          if (!t) return;
+          run(async () => {
+            let r;
+            if (!group) r = await post('/api/faces/assign', { face_ids: [s.id], not_persons: [id], ...personOf(t) });
+            else if (t.id) r = await post('/api/persons/merge', { sources: [s.id], target: t.id });
+            else { await post('/api/persons/reject', { person: id, other: s.id }); r = await post(`/api/persons/${s.id}`, { name: t.name }); }
+            if (!t.id) await knownNames(true);
+            learnToast(r, `${group ? `這 ${num(s.count)} 張已歸到` : '已指定為'}「${t.name || '未命名'}」`);
+          });
+        };
+        const cell = h('div', { class: 'sg' }, h('img', { src: `/face/${s.cover}`, loading: 'lazy', alt: '', title: '點一下看照片', onclick: look }),
+          group ? `${num(s.count)} 張` : '1 張臉',
+          h('div', { class: 'yn' }, h('button', { class: 'y', onclick: yes }, '是'), h('button', { class: 'n', onclick: no }, '不是')),
+          h('button', { class: 'who', onclick: other }, '指定是誰'));
+        return cell;
+      }));
       sug = h('div', { class: 'suggest' }, h('h3', {}, `這些也是${p.name ? `「${p.name}」` : '同一個人'}嗎？`), list);
     }
 
-    const tabs = h('div', { class: 'tabs' }, [['media', '照片影片', 'image'], ['faces', `臉孔 ${num(p.faces)}`, 'face'], ...(p.unsure ? [['unsure', `待確認 ${num(p.unsure)}`, 'users']] : [])].map(([k, t, ic]) =>
+    const tabs = h('div', { class: 'tabs' }, [['media', '照片影片', 'image'], ['faces', `臉孔 ${num(p.faces)}`, 'face'], ['unsure', `待確認 ${num(p.unsure)}`, 'users']].filter(([k]) => k !== 'unsure' || p.unsure).map(([k, t, ic]) =>
       h('button', { class: `tab ${tab === k ? 'on' : ''}`, style: { '--c': 'var(--orange)' }, onclick: () => { tab = k; draw(); }, html: `${icon(ic)}${t}` })));
     const body = h('div');
     const top = frozen(hero, tabs);
-    page.replaceChildren(...[top, notice, sug, body].filter(Boolean));
+    page.replaceChildren(top, notice, sug, body);
 
     if (tab === 'unsure' && !p.unsure) tab = 'faces';
     if (tab === 'media') {
@@ -219,7 +195,7 @@ export async function personView(view, id) {
       const move = ['', unsure ? '是其他人' : '移到其他人', async (ids) => {
         const t = await pickPerson('這是哪一位？', id, { allowNew: true });
         if (!t) return false;
-        learnToast(await post('/api/faces/assign', { face_ids: ids, ...(t.id ? { person_id: t.id } : { name: t.name }) }), `已移到「${t.name || '未命名'}」`);
+        learnToast(await post('/api/faces/assign', { face_ids: ids, ...personOf(t) }), `已移到「${t.name || '未命名'}」`);
         if (!t.id) await knownNames(true);
         return true;
       }];
@@ -257,8 +233,7 @@ function facePicker(body, list, { hint, total, load, actions, redraw, tag }) {
   const bar = h('div', { class: 'stickybar', hidden: true });
   const more = h('div', { style: { textAlign: 'center', marginTop: '16px' } });
   const all = h('button', { class: 'btn sm', onclick: () => { if (busy) return; if (sel.size === faces.length) sel.clear(); else faces.forEach((f) => sel.add(f.id)); paint(); } });
-  const seg = h('div', { class: 'seg' }, [[false, '人臉'], [true, '整張照片']].map(([v, t]) => h('button', {
-    onclick: () => { whole = v; localStorage.setItem('www.faceview', v ? 'whole' : 'face'); fg.replaceChildren(...faces.map(make)); paint(); } }, t)));
+  const seg = segmented([[false, '人臉'], [true, '整張照片']], whole, (v) => { whole = v; localStorage.setItem('www.faceview', v ? 'whole' : 'face'); fg.replaceChildren(faces.map(make)); paint(); });
 
   function make(f, i) {
     let pic;
@@ -266,13 +241,11 @@ function facePicker(body, list, { hint, total, load, actions, redraw, tag }) {
       const ok = f.mw && f.mh;
       pic = h('div', { class: `ph ${ok ? '' : 'fit'}`, style: ok ? { aspectRatio: `${f.mw} / ${f.mh}`, [f.mw >= f.mh ? 'width' : 'height']: '100%' } : {} },
         h('img', { src: `/thumb/${f.media_id}`, loading: 'lazy', alt: '' }),
-        ok ? h('i', { style: { left: `${f.x * 100}%`, top: `${f.y * 100}%`, width: `${f.w * 100}%`, height: `${f.h * 100}%` } }) : null);
+        ok ? h('i', { style: boxStyle(f.x, f.y, f.w, f.h) }) : null);
     } else pic = h('img', { src: `/face/${f.id}`, loading: 'lazy', alt: '' });
     const c = h('div', { class: 'facecell', onclick: (e) => {
       if (busy) return;
-      const on = !sel.has(f.id);
-      const [a, b] = e.shiftKey && last >= 0 ? [Math.min(last, i), Math.max(last, i)] : [i, i];      // Shift：選取一整段
-      for (let k = a; k <= b; k++) on ? sel.add(faces[k].id) : sel.delete(faces[k].id);
+      rangeSelect(sel, faces.map((x) => x.id), i, last, e.shiftKey);
       last = i; paint();
     } }, pic, tag?.(f) ? h('span', { class: 'ftag' }, `${tag(f)}？`) : null, zoomBtn(f.id));
     cells.set(f.id, c);
@@ -289,16 +262,15 @@ function facePicker(body, list, { hint, total, load, actions, redraw, tag }) {
   function paint() {
     for (const [i, c] of cells) c.classList.toggle('sel', sel.has(i));
     fg.classList.toggle('whole', whole);
-    [...seg.children].forEach((b, i) => b.classList.toggle('on', whole === (i === 1)));
     all.textContent = sel.size && sel.size === faces.length ? '全部取消' : `全選這 ${num(faces.length)} 張`;
     bar.hidden = !sel.size;
     bar.replaceChildren(h('b', { class: 'grow' }, `已選 ${num(sel.size)} 張臉`), h('button', { class: 'btn sm', onclick: () => { sel.clear(); paint(); } }, '取消選取'),
-      ...actions.map(([cls, label, fn]) => h('button', { class: `btn sm ${cls}`, onclick: () => run(label, fn) }, label)));
+      actions.map(([cls, label, fn]) => h('button', { class: `btn sm ${cls}`, onclick: () => run(label, fn) }, label)));
   }
   function add(items) {
     const n = faces.length;
     faces.push(...items);
-    fg.append(...items.map((f, i) => make(f, n + i)));
+    fg.append(items.map((f, i) => make(f, n + i)));
     more.replaceChildren(load && items.length && faces.length < total ? h('button', { class: 'btn', onclick: async (e) => {
       e.target.disabled = true;
       try { add((await load(faces.length)).faces); } catch (x) { toast(x.message, 'err'); e.target.disabled = false; }
@@ -311,9 +283,8 @@ function facePicker(body, list, { hint, total, load, actions, redraw, tag }) {
 
 // 把一個人物分成兩群，讓使用者確認誰是誰
 async function splitDialog(p, onDone) {
-  let r;
-  try { r = await post(`/api/persons/${p.id}/split`, {}); } catch (e) { toast(e.message, 'err'); return; }
-  let keep = null;
+  let r, keep = null;
+  if (!await attempt(async () => { r = await post(`/api/persons/${p.id}/split`, {}); })) return;
   const nm = p.name || '原本這個人';
   const names = (await knownNames()).filter((n) => n !== p.name);
   const input = h('input', { class: 'input', placeholder: '另一群是誰？輸入名字', list: 'split-names' });
@@ -324,7 +295,7 @@ async function splitDialog(p, onDone) {
   const paint = () => { for (const k of ['a', 'b']) { boxes[k].classList.toggle('on', keep === k); boxes[k].querySelector('.badge').textContent = !keep ? '點選' : keep === k ? nm : (input.value.trim() || '另一個人'); } };
   input.addEventListener('input', paint); paint();
   const weak = r.apart != null ? r.apart < 0.75 : r.similarity > 0.85;
-  const m = modal({
+  modal({
     title: `哪一群是「${nm}」？`, wide: true,
     body: h('div', {},
       weak ? h('p', { class: 'warnline' }, '這兩群差異不明顯，有可能其實是同一個人。如果看起來一樣，請按取消。') : null,
@@ -335,11 +306,10 @@ async function splitDialog(p, onDone) {
       const name = input.value.trim();
       if (!keep) { toast(`請先點選哪一群是「${nm}」`, 'err'); return false; }
       if (!name) { toast('請輸入另一群的名字', 'err'); input.focus(); return false; }
-      post(`/api/persons/${p.id}/split/apply`, { token: r.token, keep, name }).then(async (x) => { await knownNames(true); onDone(x); }).catch((e) => toast(e.message, 'err'));
+      attempt(async () => { const x = await post(`/api/persons/${p.id}/split/apply`, { token: r.token, keep, name }); await knownNames(true); onDone(x); });
       return undefined;
     } }],
   });
-  return m;
 }
 
 export async function looseView(view) {
@@ -357,9 +327,7 @@ export async function looseView(view) {
   function tap(i, e) {
     if (busy) return;
     if (!sel) { nameFaceDialog(faces[i].id).then((r) => { if (r) draw(); }).catch((x) => toast(x.message, 'err')); return; }
-    const on = !sel.has(faces[i].id);
-    const [a, b] = e.shiftKey && last >= 0 ? [Math.min(last, i), Math.max(last, i)] : [i, i];      // Shift：選取一整段
-    for (let k = a; k <= b; k++) on ? sel.add(faces[k].id) : sel.delete(faces[k].id);
+    rangeSelect(sel, faces.map((f) => f.id), i, last, e.shiftKey);
     last = i; paint();
   }
   function paint() {
@@ -370,7 +338,7 @@ export async function looseView(view) {
     bar.hidden = !sel;
     if (!sel || busy) return;
     bar.replaceChildren(h('b', { class: 'grow' }, sel.size ? `已選 ${num(sel.size)} 張臉` : '點臉來選取，再點一次取消'),
-      ...(sel.size ? [h('button', { class: 'btn', onclick: () => { sel.clear(); last = -1; paint(); } }, '清除選取')] : []),
+      sel.size ? h('button', { class: 'btn', onclick: () => { sel.clear(); last = -1; paint(); } }, '清除選取') : null,
       h('button', { class: 'btn orange', disabled: !sel.size, onclick: assign, html: `${icon('users')}指定是誰` }));
   }
   // 選到的臉一次指定給同一個人；完成後留在選取模式，可以接著選下一個人
@@ -378,18 +346,18 @@ export async function looseView(view) {
     const ids = [...sel];
     if (busy || !ids.length) return;
     busy = true;
-    try {
+    await attempt(async () => {
       const t = await pickPerson(ids.length > 1 ? `這 ${num(ids.length)} 張臉是誰？` : '這是誰？', null, { allowNew: true,
         ...(ids.length > 1 ? { faces: ids } : { face: ids[0] }), hint: `點選現有的人物，或輸入新名字。${ids.length > 1 ? '這些臉會全部歸到同一個人。' : ''}` });
       if (t && !t.deleted) {
         bar.replaceChildren(h('div', { class: 'spinner' }), h('b', { class: 'grow' }, `正在指定 ${num(ids.length)} 張，並重新檢查相似的臉…`));
-        const r = await post('/api/faces/assign', { face_ids: ids, ...(t.id ? { person_id: t.id } : { name: t.name }) });
+        const r = await post('/api/faces/assign', { face_ids: ids, ...personOf(t) });
         if (!t.id) await knownNames(true);
         learnToast(r, `已把 ${num(ids.length)} 張臉指定為「${t.name || '未命名'}」`);
         sel?.clear(); last = -1;
       }
       if (t) await draw();
-    } catch (e) { toast(e.message, 'err'); }
+    });
     busy = false; paint();
   }
   async function draw() {
@@ -400,14 +368,14 @@ export async function looseView(view) {
     if (sel) { const have = new Set(faces.map((f) => f.id)); for (const i of [...sel]) if (!have.has(i)) sel.delete(i); }
     cells = faces.map((f, i) => h('div', { class: 'facecell', onclick: (e) => tap(i, e) },
       h('img', { src: `/face/${f.id}`, loading: 'lazy', alt: '' }), zoomBtn(f.id, () => draw())));
-    page.replaceChildren(...[
+    page.replaceChildren(
       frozen(h('div', { class: 'page-head' }, h('div', {},
         h('h1', {}, h('a', { class: 'btn icon ghost', href: '#/who', html: icon('back') }), '零散的臉')), faces.length || sel ? button : null),
       h('div', { class: 'tabs' }, Object.entries(KINDS).map(([k, [t]]) => h('button', { class: `tab ${k === kind ? 'on' : ''}`, onclick: () => { if (busy) return; kind = k; limit = 300; sel?.clear(); view.scrollTop = 0; draw(); } }, `${t} ${num(d.counts[k])}`)))),
       hint,
-      faces.length ? h('div', { class: 'facegrid' }, cells) : h('div', { class: 'empty', html: `${icon('face')}<h3>沒有零散的臉</h3>` }),
-      d.total > faces.length ? h('div', { style: { textAlign: 'center', marginTop: '16px' } }, h('button', { class: 'btn', onclick: () => { if (busy) return; limit += 300; draw(); } }, '載入更多')) : null,
-      bar].filter(Boolean));
+      faces.length ? h('div', { class: 'facegrid' }, cells) : emptyBox('face', '沒有零散的臉'),
+      d.total > faces.length ? moreRow('16px', () => { if (busy) return; limit += 300; draw(); }, '載入更多') : null,
+      bar);
     paint();
     view.scrollTop = y;
   }

@@ -1,35 +1,35 @@
 // 工具：整理資料夾（年 / 月 + 改名）、重複項目、大檔案
-import { h, icon, get, post, num, fmtBytes, fmtDur, fmtDateTime, toast, confirmDialog, emit, frozen } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, fmtDur, fmtDateTime, toast, attempt, confirmDialog, emit, frozen, pageHead, segmented, stat, progress, spinCard, emptyBox } from './ui.js';
 import { openViewer, staticSource } from './viewer.js';
 import { syncTab } from './sync.js';
 import { datesTab, dateBatchView } from './dates.js';
 
+const TABS = [['organize', '整理資料夾', 'sort', 'blue'], ['dates', '修正日期', 'calendar', 'blue'], ['dupes', '重複項目', 'dup', 'orange'], ['large', '大檔案', 'big', 'green'], ['sync', '同步備份', 'sync', 'navy']];
 const toItem = (it) => [it.id, it.kind, it.taken_at, it.w, it.h, it.dur];
+const notes = (it) => `${it.w ? `　${it.w}×${it.h}` : ''}${it.kind === 1 ? `　${fmtDur(it.dur)}` : ''}`;
+const pickBox = (sel, id, redraw) => h('input', { type: 'checkbox', class: 'check', checked: sel.has(id), style: { accentColor: 'var(--red)' }, onchange: (e) => { e.target.checked ? sel.add(id) : sel.delete(id); redraw(); } });
+const selected = (sel, items) => `已勾選 ${num(sel.size)} 個，可釋放 ${fmtBytes(items.reduce((s, it) => s + (sel.has(it.id) ? it.size : 0), 0))}`;
 
 export async function toolsView(view, sub) {
   if (sub?.startsWith('dates/')) return dateBatchView(view, decodeURIComponent(sub.slice(6)));
-  const tab = ['organize', 'dates', 'dupes', 'large', 'sync'].includes(sub) ? sub : 'organize';
+  const tab = TABS.some(([k]) => k === sub) ? sub : 'organize';
   const body = h('div');
   const page = h('div', { class: 'page' },
-    frozen(h('div', { class: 'page-head' }, h('div', {}, h('h1', {}, h('span', { class: 'dot' }), '工具'), h('p', {}, '整理資料夾結構、清掉重複與佔空間的檔案、同步備份。'))),
-    h('div', { class: 'tabs' }, [['organize', '整理資料夾', 'sort', 'var(--blue)'], ['dates', '修正日期', 'calendar', 'var(--blue)'], ['dupes', '重複項目', 'dup', 'var(--orange)'], ['large', '大檔案', 'big', 'var(--green)'], ['sync', '同步備份', 'sync', 'var(--navy)']]
-      .map(([k, t, ic, c]) => h('a', { class: `tab ${tab === k ? 'on' : ''}`, style: { '--c': c }, href: `#/tools/${k}`, html: `${icon(ic)}${t}` })))),
+    frozen(pageHead('工具', h('p', {}, '整理資料夾結構、清掉重複與佔空間的檔案、同步備份。')),
+      h('div', { class: 'tabs' }, TABS.map(([k, t, ic, c]) => h('a', { class: `tab ${tab === k ? 'on' : ''}`, style: { '--c': `var(--${c})` }, href: `#/tools/${k}`, html: `${icon(ic)}${t}` })))),
     body);
   view.replaceChildren(page);
   const tabs = page.querySelector('.tabs'), cur = tabs.querySelector('.on');
   tabs.scrollLeft = cur.offsetLeft + cur.offsetWidth - tabs.clientWidth - tabs.offsetLeft;
-  if (tab === 'organize') return organizeTab(body);
-  if (tab === 'dates') return datesTab(body);
-  if (tab === 'dupes') return dupesTab(body, view);
-  if (tab === 'sync') return syncTab(body);
-  return largeTab(body);
+  return { organize: organizeTab, dates: datesTab, dupes: dupesTab, large: largeTab, sync: syncTab }[tab](body);
 }
 
 // ---------------------------------------------------------------- 整理資料夾
 async function organizeTab(body) {
-  let alive = true, timer = 0, includeEstimated = true;
+  let alive = true, timer = 0, wasRunning = false;
   const out = h('div');
-  const chk = h('input', { type: 'checkbox', class: 'check', checked: true, onchange: () => { includeEstimated = chk.checked; out.replaceChildren(); } });
+  const chk = h('input', { type: 'checkbox', class: 'check', checked: true, onchange: () => out.replaceChildren() });
+  const undoBtn = h('button', { class: 'btn', onclick: () => undo(), html: `${icon('undo')}復原上次整理`, hidden: true });
   const st0 = await get('/api/status');
   body.replaceChildren(
     h('div', { class: 'card' },
@@ -52,24 +52,20 @@ async function organizeTab(body) {
       h('label', { class: 'row', style: { marginTop: '14px', cursor: 'pointer' } }, chk,
         h('span', {}, '沒有拍攝時間資訊的檔案，也用「檔案修改時間」一起整理', st0.counts.undated ? h('span', { class: 'badge orange', style: { marginLeft: '8px' } }, `${num(st0.counts.undated)} 個`) : null)),
       h('div', { class: 'row', style: { marginTop: '14px' } },
-        h('button', { class: 'btn blue', onclick: () => preview(), html: `${icon('eye')}預覽整理結果` }),
-        h('button', { class: 'btn', id: 'undo-btn', onclick: () => undo(), html: `${icon('undo')}復原上次整理`, hidden: true }))),
+        h('button', { class: 'btn blue', onclick: () => preview(), html: `${icon('eye')}預覽整理結果` }), undoBtn)),
     out);
-  const undoBtn = body.querySelector('#undo-btn');
 
   async function preview() {
-    out.replaceChildren(h('div', { class: 'card row' }, h('div', { class: 'spinner' }), '計算中…'));
+    out.replaceChildren(spinCard('計算中…'));
     try {
-      const p = await post('/api/organize/preview', { include_estimated: includeEstimated });
+      const p = await post('/api/organize/preview', { include_estimated: chk.checked });
       if (!alive) return;
       const card = h('div', { class: 'card' },
         h('h2', {}, '預覽'),
         h('div', { class: 'stats' },
-          h('div', { class: 'stat' }, h('b', { style: { color: 'var(--blue)' } }, num(p.to_move)), h('span', {}, '個檔案會被搬移 / 改名')),
-          h('div', { class: 'stat' }, h('b', {}, num(p.unchanged)), h('span', {}, '個已在正確位置')),
-          h('div', { class: 'stat' }, h('b', { style: { color: 'var(--orange)' } }, num(p.estimated)), h('span', {}, '個使用檔案修改時間')),
-          p.skipped ? h('div', { class: 'stat' }, h('b', {}, num(p.skipped)), h('span', {}, '個略過不動')) : null,
-          h('div', { class: 'stat' }, h('b', { style: { color: 'var(--green)' } }, num(p.by_year.length)), h('span', {}, `個年份（${p.by_year.length ? `${p.by_year[p.by_year.length - 1][0]}–${p.by_year[0][0]}` : '-'}）`))));
+          stat(num(p.to_move), '個檔案會被搬移 / 改名', 'blue'), stat(num(p.unchanged), '個已在正確位置'), stat(num(p.estimated), '個使用檔案修改時間', 'orange'),
+          p.skipped ? stat(num(p.skipped), '個略過不動') : null,
+          stat(num(p.by_year.length), `個年份（${p.by_year.length ? `${p.by_year.at(-1)[0]}–${p.by_year[0][0]}` : '-'}）`, 'green')));
       if (p.to_move) {
         card.append(
           h('div', { class: 'scrollbox' }, h('table', { class: 'tbl' },
@@ -83,13 +79,12 @@ async function organizeTab(body) {
     } catch (e) { out.replaceChildren(h('div', { class: 'card' }, h('span', { class: 'badge red' }, '無法預覽'), ` ${e.message}`)); }
   }
 
+  const start = (what, data) => attempt(async () => { await post(`/api/organize/${what}`, data); poll(); });
   async function apply(n) {
-    if (!await confirmDialog('開始整理資料夾？', `將搬移並重新命名 ${num(n)} 個檔案。\n整理期間請不要手動搬動這個資料夾裡的檔案。\n完成後隨時可以按「復原上次整理」還原。`, { ok: '開始整理', cls: 'blue' })) return;
-    try { await post('/api/organize/apply', { include_estimated: includeEstimated }); poll(); } catch (e) { toast(e.message, 'err'); }
+    if (await confirmDialog('開始整理資料夾？', `將搬移並重新命名 ${num(n)} 個檔案。\n整理期間請不要手動搬動這個資料夾裡的檔案。\n完成後隨時可以按「復原上次整理」還原。`, { ok: '開始整理', cls: 'blue' })) start('apply', { include_estimated: chk.checked });
   }
   async function undo() {
-    if (!await confirmDialog('復原上次整理？', '會把上一次整理搬移的檔案全部搬回原本的位置與檔名。', { ok: '復原', cls: 'orange' })) return;
-    try { await post('/api/organize/undo'); poll(); } catch (e) { toast(e.message, 'err'); }
+    if (await confirmDialog('復原上次整理？', '會把上一次整理搬移的檔案全部搬回原本的位置與檔名。', { ok: '復原', cls: 'orange' })) start('undo');
   }
 
   async function poll() {
@@ -101,11 +96,10 @@ async function organizeTab(body) {
     undoBtn.hidden = !s.last_batch || s.running;
     if (s.last_batch && !s.running) undoBtn.title = `上次整理：${new Date(s.last_batch.ts * 1000).toLocaleString('zh-TW')}，共 ${s.last_batch.count} 個檔案`;
     if (s.running) {
-      const pct = s.total ? s.done / s.total : 0;
       out.replaceChildren(h('div', { class: 'card' }, h('h2', {}, s.action === 'undo' ? '復原中…' : '整理中…'),
-        h('p', {}, `${num(s.done)} / ${num(s.total)}`), h('div', { class: 'bar light' }, h('i', { style: { width: `${pct * 100}%` } }))));
+        h('p', {}, `${num(s.done)} / ${num(s.total)}`), progress(s.total ? s.done / s.total * 100 : 0)));
       timer = setTimeout(poll, 600);
-    } else if (s.finished_at && s.summary && poll.wasRunning) {
+    } else if (s.finished_at && s.summary && wasRunning) {
       const sm = s.summary;
       out.replaceChildren(h('div', { class: 'card' },
         h('h2', {}, s.action === 'undo' ? '已復原' : '整理完成'),
@@ -113,63 +107,52 @@ async function organizeTab(body) {
         s.errors.length ? h('div', {}, h('span', { class: 'badge red' }, `${s.errors.length} 個未處理`), h('div', { class: 'scrollbox', style: { marginTop: '8px', padding: '8px 10px', fontSize: '13px' } }, s.errors.map((e) => h('div', {}, e)))) : null));
       emit('library-changed'); emit('status-refresh');
     }
-    poll.wasRunning = s.running;
+    wasRunning = s.running;
   }
-  poll.wasRunning = false;
   poll();
   return () => { alive = false; clearTimeout(timer); };
 }
 
 // ---------------------------------------------------------------- 重複項目
-async function dupesTab(body, view) {
+async function dupesTab(body) {
   let alive = true, mode = 'exact';
-  const sel = new Set();
-  const out = h('div');
-  const seg = h('div', { class: 'seg' });
-  const drawSeg = () => seg.replaceChildren(...[['exact', '完全相同'], ['similar', '畫面相似']].map(([v, t]) =>
-    h('button', { class: mode === v ? 'on' : '', onclick: () => { mode = v; sel.clear(); drawSeg(); load(); } }, t)));
-  drawSeg();
-  body.replaceChildren(h('div', { class: 'row', style: { marginBottom: '12px' } }, seg,
+  const sel = new Set(), out = h('div');
+  body.replaceChildren(h('div', { class: 'row', style: { marginBottom: '12px' } },
+    segmented([['exact', '完全相同'], ['similar', '畫面相似']], mode, (v) => { mode = v; sel.clear(); load(); }),
     h('span', { class: 'sub grow' }, '「完全相同」是內容一模一樣的檔案；「畫面相似」是同一張照片的縮小、轉存或重新壓縮版本。')), out);
 
   async function load() {
-    out.replaceChildren(h('div', { class: 'card row' }, h('div', { class: 'spinner' }), '比對中…'));
+    out.replaceChildren(spinCard('比對中…'));
     let d;
     try { d = await get('/api/dupes', { mode }); } catch (e) { out.replaceChildren(h('div', { class: 'card' }, e.message)); return; }
     if (!alive) return;
-    const bar = h('div', { class: 'stickybar' });
+    const bar = h('div', { class: 'stickybar' }), list = h('div'), items = d.groups.flatMap((g) => g.items);
     const drawBar = () => {
-      let bytes = 0;
-      for (const g of d.groups) for (const it of g.items) if (sel.has(it.id)) bytes += it.size;
       bar.replaceChildren(
         h('button', { class: 'btn sm', onclick: () => { for (const g of d.groups) for (const it of g.items) it.id === g.keep ? sel.delete(it.id) : sel.add(it.id); drawGroups(); } }, '每組只留一個（自動勾選）'),
         h('button', { class: 'btn sm ghost', onclick: () => { sel.clear(); drawGroups(); } }, '全部取消'),
         h('span', { class: 'grow' }),
-        h('b', {}, sel.size ? `已勾選 ${num(sel.size)} 個，可釋放 ${fmtBytes(bytes)}` : '尚未勾選'),
+        h('b', {}, sel.size ? selected(sel, items) : '尚未勾選'),
         h('button', { class: 'btn danger', disabled: !sel.size, onclick: () => removeSelected(sel, load), html: `${icon('trash')}移到資源回收筒` }));
     };
-    const list = h('div');
     const drawGroups = () => {
       list.replaceChildren(...d.groups.map((g, gi) => h('div', { class: 'dgroup' },
         h('header', {}, h('b', {}, `第 ${gi + 1} 組`), `${g.items.length} 個檔案`, h('span', { class: 'badge orange' }, `多佔 ${fmtBytes(g.waste)}`)),
         h('div', { class: 'ditems' }, g.items.map((it, k) => {
           const on = sel.has(it.id);
-          const cb = h('input', { type: 'checkbox', class: 'check', checked: on, style: { accentColor: 'var(--red)' }, onchange: () => { cb.checked ? sel.add(it.id) : sel.delete(it.id); drawGroups(); } });
           return h('div', { class: `ditem ${on ? 'del' : it.id === g.keep ? 'keep' : ''}` },
             h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(g.items.map(toItem)), k, { onDeleted: load }) },
               h('span', { class: `badge tag ${on ? 'red' : it.id === g.keep ? 'green' : 'gray'}` }, on ? '將刪除' : it.id === g.keep ? '建議保留' : '保留')),
             h('div', { class: 'meta' }, h('b', { title: it.name }, it.name), h('div', { class: 'path', title: it.path }, it.path),
-              h('div', {}, `${fmtBytes(it.size)}${it.w ? `　${it.w}×${it.h}` : ''}${it.kind === 1 ? `　${fmtDur(it.dur)}` : ''}`), h('div', { class: 'sub' }, fmtDateTime(it.taken_at))),
-            h('label', {}, cb, '刪除這個'));
+              h('div', {}, `${fmtBytes(it.size)}${notes(it)}`), h('div', { class: 'sub' }, fmtDateTime(it.taken_at))),
+            h('label', {}, pickBox(sel, it.id, drawGroups), '刪除這個'));
         })))));
       drawBar();
     };
     out.replaceChildren(
-      h('div', { class: 'stats' },
-        h('div', { class: 'stat' }, h('b', { style: { color: 'var(--orange)' } }, num(d.total_groups)), h('span', {}, '組重複')),
-        h('div', { class: 'stat' }, h('b', {}, fmtBytes(d.waste)), h('span', {}, '可釋放的空間'))),
+      h('div', { class: 'stats' }, stat(num(d.total_groups), '組重複', 'orange'), stat(fmtBytes(d.waste), '可釋放的空間')),
       (d.hashing || d.unprocessed) ? h('p', { class: 'sub' }, `還有 ${num(d.hashing + d.unprocessed)} 個檔案正在背景比對，結果會陸續增加。`) : null,
-      d.groups.length ? list : h('div', { class: 'empty', html: `${icon('check')}<h3>沒有找到${mode === 'exact' ? '完全相同' : '畫面相似'}的項目</h3>` }),
+      d.groups.length ? list : emptyBox('check', `沒有找到${mode === 'exact' ? '完全相同' : '畫面相似'}的項目`),
       d.total_groups > d.groups.length ? h('p', { class: 'sub' }, `先顯示佔用空間最多的 ${d.groups.length} 組，處理完再重新整理就會看到其餘的。`) : null,
       d.groups.length ? bar : null);
     if (d.groups.length) drawGroups();
@@ -179,55 +162,40 @@ async function dupesTab(body, view) {
 }
 
 async function removeSelected(sel, reload) {
-  if (!sel.size) return;
-  if (!await confirmDialog('移到資源回收筒？', `將把勾選的 ${num(sel.size)} 個檔案移到 Windows 資源回收筒。\n之後若後悔，可以到回收筒還原。`, { ok: '移到回收筒', cls: 'danger' })) return;
-  try {
+  if (!sel.size || !await confirmDialog('移到資源回收筒？', `將把勾選的 ${num(sel.size)} 個檔案移到 Windows 資源回收筒。\n之後若後悔，可以到回收筒還原。`, { ok: '移到回收筒', cls: 'danger' })) return;
+  attempt(async () => {
     const r = await post('/api/delete', { ids: [...sel] });
     sel.clear();
     toast(`已移除 ${num(r.deleted.length)} 個檔案，釋放 ${fmtBytes(r.freed)}${r.failed.length ? `（${r.failed.length} 個失敗）` : ''}`, r.failed.length ? 'err' : 'ok');
     emit('library-changed'); emit('status-refresh');
     reload();
-  } catch (e) { toast(e.message, 'err'); }
+  });
 }
 
 // ---------------------------------------------------------------- 大檔案
 async function largeTab(body) {
   let alive = true, kind = '', items = [], total = 0, totalSize = 0;
-  const sel = new Set();
-  const out = h('div');
-  const seg = h('div', { class: 'seg' });
-  const drawSeg = () => seg.replaceChildren(...[['', '全部'], ['video', '影片'], ['image', '照片']].map(([v, t]) =>
-    h('button', { class: kind === v ? 'on' : '', onclick: () => { kind = v; items = []; sel.clear(); drawSeg(); load(); } }, t)));
-  drawSeg();
-  body.replaceChildren(h('div', { class: 'row', style: { marginBottom: '12px' } }, seg, h('span', { class: 'sub grow' }, '依檔案大小由大到小排列，勾選不想留的檔案後移到資源回收筒。')), out);
+  const sel = new Set(), out = h('div');
+  body.replaceChildren(h('div', { class: 'row', style: { marginBottom: '12px' } },
+    segmented([['', '全部'], ['video', '影片'], ['image', '照片']], kind, (v) => { kind = v; items = []; sel.clear(); load(); }), h('span', { class: 'sub grow' }, '依檔案大小由大到小排列，勾選不想留的檔案後移到資源回收筒。')), out);
 
-  async function load(more = false) {
-    try {
-      const d = await get('/api/large', { kind, offset: more ? items.length : 0, limit: 100 });
-      if (!alive) return;
-      items = more ? items.concat(d.items) : d.items; total = d.total; totalSize = d.total_size;
-      draw();
-    } catch (e) { toast(e.message, 'err'); }
-  }
+  const load = (more = false) => attempt(async () => {
+    const d = await get('/api/large', { kind, offset: more ? items.length : 0, limit: 100 });
+    if (!alive) return;
+    items = more ? items.concat(d.items) : d.items; total = d.total; totalSize = d.total_size;
+    draw();
+  });
   function draw() {
     const max = items.length ? items[0].size : 1;
-    let bytes = 0;
-    for (const it of items) if (sel.has(it.id)) bytes += it.size;
-    const rows = items.map((it, k) => {
-      const cb = h('input', { type: 'checkbox', class: 'check', checked: sel.has(it.id), style: { accentColor: 'var(--red)' }, onchange: () => { cb.checked ? sel.add(it.id) : sel.delete(it.id); draw(); } });
-      return h('div', { class: 'lrow' }, cb,
-        h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(items.map(toItem)), k, { onDeleted: () => load() }) }),
-        h('div', { style: { minWidth: 0 } }, h('b', { title: it.path }, it.name), h('small', {}, it.path),
-          h('small', {}, `${fmtDateTime(it.taken_at)}${it.w ? `　${it.w}×${it.h}` : ''}${it.kind === 1 ? `　${fmtDur(it.dur)}` : ''}`)),
-        h('div', { class: 'sz' }, fmtBytes(it.size), h('i', { style: { width: `${Math.max(4, it.size / max * 84)}px` } })));
-    });
+    const rows = items.map((it, k) => h('div', { class: 'lrow' }, pickBox(sel, it.id, draw),
+      h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(items.map(toItem)), k, { onDeleted: () => load() }) }),
+      h('div', { style: { minWidth: 0 } }, h('b', { title: it.path }, it.name), h('small', {}, it.path), h('small', {}, `${fmtDateTime(it.taken_at)}${notes(it)}`)),
+      h('div', { class: 'sz' }, fmtBytes(it.size), h('i', { style: { width: `${Math.max(4, it.size / max * 84)}px` } }))));
     out.replaceChildren(
-      h('div', { class: 'stats' },
-        h('div', { class: 'stat' }, h('b', {}, num(total)), h('span', {}, '個檔案')),
-        h('div', { class: 'stat' }, h('b', { style: { color: 'var(--green)' } }, fmtBytes(totalSize)), h('span', {}, '總共佔用'))),
-      items.length ? h('div', { class: 'card', style: { padding: '6px 8px' } }, rows) : h('div', { class: 'empty', html: `${icon('big')}<h3>沒有檔案</h3>` }),
+      h('div', { class: 'stats' }, stat(num(total), '個檔案'), stat(fmtBytes(totalSize), '總共佔用', 'green')),
+      items.length ? h('div', { class: 'card', style: { padding: '6px 8px' } }, rows) : emptyBox('big', '沒有檔案'),
       items.length < total ? h('div', { style: { textAlign: 'center', margin: '14px 0' } }, h('button', { class: 'btn', onclick: () => load(true) }, `再載入 100 個（還有 ${num(total - items.length)} 個）`)) : null,
-      h('div', { class: 'stickybar' }, h('b', { class: 'grow' }, sel.size ? `已勾選 ${num(sel.size)} 個，可釋放 ${fmtBytes(bytes)}` : '勾選想刪除的檔案'),
+      h('div', { class: 'stickybar' }, h('b', { class: 'grow' }, sel.size ? selected(sel, items) : '勾選想刪除的檔案'),
         sel.size ? h('button', { class: 'btn sm ghost', onclick: () => { sel.clear(); draw(); } }, '取消勾選') : null,
         h('button', { class: 'btn danger', disabled: !sel.size, onclick: () => removeSelected(sel, () => { items = []; load(); }), html: `${icon('trash')}移到資源回收筒` })));
   }
