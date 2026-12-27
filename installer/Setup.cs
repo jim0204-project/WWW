@@ -253,6 +253,7 @@ class Installer {
         if (Run(vpy, "\"" + P(@"tools\configure.py") + "\" --port " + o.Port + " --remote " + (o.Remote ? 1 : 0) +
                 (o.Silent ? "" : " --desktop " + (o.Desktop ? 1 : 0) + " --autostart " + (o.Autostart ? 1 : 0)), o.Dir) != 0) throw new Exception("儲存設定失敗。");
         if (!o.Silent) Registry.SetValue(@"HKEY_CURRENT_USER\Software\ShiDiRenWWW", "Dir", o.Dir);
+        File.Delete(P(@"data\stopped"));
         step(100, "安裝完成");
     }
 
@@ -262,7 +263,9 @@ class Installer {
     void StopRunning() {
         if (o.Fresh) return;
         var port = Sys.PortOf(o.Dir);
-        if (port == 0 || Sys.PortFree(port)) return;
+        if (port == 0) return;
+        Directory.CreateDirectory(Path.Combine(o.Dir, "data")); File.WriteAllText(Path.Combine(o.Dir, @"data\stopped"), "");       // 更新期間不要被定時檢查打開
+        if (Sys.PortFree(port)) return;
         try {
             var r = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/quit"); r.Method = "POST"; r.ContentLength = 0; r.Timeout = 8000; r.Proxy = null;
             r.GetResponse().Close();
@@ -346,7 +349,7 @@ class Wizard : Form {
         portNote.SetBounds(154, 173, 530, 24); p.Controls.Add(portNote);
         Text_(p, "不確定就用預設的 8088。這台電腦有別的程式用到同一個埠號時才需要換，裝好後也能在「設定」更改。", 204, 44, Grey);
         desktop.Text = "在桌面建立捷徑"; desktop.Checked = true; desktop.SetBounds(30, 268, 400, 28); p.Controls.Add(desktop);
-        autostart.Text = "登入 Windows 後自動在背景執行（要從手機看照片時建議打開）"; autostart.Checked = true; autostart.SetBounds(30, 300, 640, 28); p.Controls.Add(autostart);
+        autostart.Text = "開機後自動檢查並啟動（要從手機看照片時建議打開）"; autostart.Checked = true; autostart.SetBounds(30, 300, 640, 28); p.Controls.Add(autostart);
         verNote.SetBounds(28, 352, 664, 24); verNote.ForeColor = Grey; verNote.Text = "正在向 GitHub 查詢最新版…"; p.Controls.Add(verNote);
         verLink = Link(p, "打開下載頁面", Source.Page, 28, 378, 300); verLink.Visible = false;
         var old = Registry.GetValue(@"HKEY_CURRENT_USER\Software\ShiDiRenWWW", "Dir", null) as string;

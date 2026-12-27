@@ -124,8 +124,8 @@ export async function settingsView(view) {
           switchBox(st.settings.faces_enabled, (v) => post('/api/settings', { faces_enabled: v }).then(() => toast(v ? '已開啟人臉辨識' : '已關閉人臉辨識')))),
         setRow('自動補上新國家 / 地區的地名', `照片出現在還沒有地名資料的國家時，自動從公開地名資料庫 GeoNames 下載該國地名（只會送出國家代碼，不會送出照片座標）。目前已有：${st.geo_packs.map((p) => p.country).join('、') || '無'}`,
           switchBox(st.settings.geo_auto_download, (v) => post('/api/settings', { geo_auto_download: v }).then(() => toast(v ? '已開啟' : '已關閉')))),
-        setRow('開機自動啟動', '登入 Windows 後自動在背景執行，系統匣會出現時地人圖示。',
-          switchBox(r.autostart, async (v) => { const res = await post('/api/autostart', { enabled: v }); toast(res.enabled === v ? (v ? '已設定開機自動啟動' : '已取消開機自動啟動') : '設定失敗', res.enabled === v ? 'ok' : 'err'); draw(); }))),
+        setRow('開機後自動檢查並啟動', '登入 Windows 後自動在背景執行，之後每 5 分鐘檢查一次，意外停止會自動再打開。如果是你從系統匣按「結束 WWW」，就會停到下次登入或你自己打開。',
+          switchBox(r.autostart, async (v) => { const { ok } = await post('/api/autostart', { enabled: v }); toast(ok ? (v ? '已打開，之後會自動檢查並啟動' : '已關閉，之後要自己打開程式') : '沒有設定成功，請再試一次', ok ? 'ok' : 'err'); draw(); }))),
 
       backupCard(b),
       remoteCard(r),

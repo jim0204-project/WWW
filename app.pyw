@@ -2,12 +2,14 @@
 
   .venv\\Scripts\\pythonw.exe app.pyw            啟動並常駐在系統匣
   .venv\\Scripts\\python.exe  app.pyw --no-tray  只啟動伺服器（除錯用，Ctrl+C 結束）
+  --open 啟動後打開網頁　--boot 登入 Windows 時啟動　--check 定時檢查：沒有在執行才啟動
 """
 from __future__ import annotations
 
 import ctypes
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -19,7 +21,25 @@ ROOT = Path(__file__).resolve().parent
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 
-from www.config import APP_NAME, DATA, DEV, LOG_PATH, PORT, ensure_dirs  # noqa: E402
+from www.config import APP_NAME, DATA, DEV, LOG_PATH, PORT, STOPPED, ensure_dirs  # noqa: E402
+
+MUTEX = f"Local\\WWW_ShiDiRen_{PORT}"
+QUIET = "--boot" in sys.argv or "--revive" in sys.argv         # 自動啟動：不打開網頁，也不跳出視窗
+
+
+def check() -> None:
+    """定時檢查：沒有在執行，也不是使用者自己結束的，就另外啟動一個。"""
+    k = ctypes.windll.kernel32
+    k.OpenMutexW.restype = ctypes.c_void_p
+    if STOPPED.exists() or k.OpenMutexW(0x100000, False, MUTEX):      # SYNCHRONIZE
+        return
+    subprocess.Popen([sys.executable, str(ROOT / "app.pyw"), "--revive"], cwd=str(ROOT), close_fds=True,
+                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+
+
+if "--check" in sys.argv:                                      # 要在開啟記錄檔之前，才不會動到執行中的那一份
+    check()
+    sys.exit(0)
 
 ensure_dirs()
 
@@ -39,7 +59,7 @@ log = logging.getLogger("www.app")
 def already_running() -> bool:
     """用具名 mutex 確保只有一個執行個體。"""
     ctypes.windll.kernel32.CreateMutexW.restype = ctypes.c_void_p
-    handle = ctypes.windll.kernel32.CreateMutexW(None, False, f"Local\\WWW_ShiDiRen_{PORT}")
+    handle = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX)
     globals()["_mutex"] = handle
     return ctypes.windll.kernel32.GetLastError() == 183     # ERROR_ALREADY_EXISTS
 
@@ -63,7 +83,8 @@ def port_or_next() -> bool:
     if remote.port_free(PORT):
         return True
     new = next((p for p in range(PORT + 1, PORT + 200) if remote.port_free(p)), None)
-    if DEV or new is None:
+    if DEV or QUIET or new is None:
+        log.error("無法啟動：%d 埠已被其他程式使用", PORT)
         return False
     if ctypes.windll.user32.MessageBoxW(None, f"{PORT} 埠已被其他程式使用。\n要改用 {new} 嗎？（之後可在「設定」更改）", APP_NAME, 0x24) != 6:
         return False
@@ -79,8 +100,12 @@ def main() -> int:
     no_tray = "--no-tray" in sys.argv
     url = f"http://127.0.0.1:{PORT}"
     if already_running():
-        webbrowser.open(url)
+        if not QUIET:
+            webbrowser.open(url)
         return 0
+    STOPPED.unlink(missing_ok=True)
+    if "--revive" in sys.argv:
+        log.warning("定時檢查發現程式沒有在執行，已自動啟動")
 
     from www import backup, db, publish, remote
     from www.config import cfg, use_lib
@@ -102,7 +127,8 @@ def main() -> int:
         time.sleep(0.1)
     if not server.started:
         log.error("伺服器無法啟動（%d 埠可能被其他程式占用）", PORT)
-        ctypes.windll.user32.MessageBoxW(None, f"無法啟動：{PORT} 埠已被其他程式使用。", APP_NAME, 0x10)
+        if not QUIET:
+            ctypes.windll.user32.MessageBoxW(None, f"無法啟動：{PORT} 埠已被其他程式使用。", APP_NAME, 0x10)
         return 1
     log.info("%s 已啟動：%s", APP_NAME, url)
 
@@ -121,10 +147,13 @@ def main() -> int:
     if not DEV:
         threading.Thread(target=keep_serve, daemon=True, name="tailscale-serve").start()
         publish.watch()
+        if cfg.get("autostart"):                               # 每次啟動都重建，被刪掉或程式搬了位置也會恢復
+            threading.Thread(target=remote.set_autostart, args=(True,), daemon=True, name="autostart").start()
     threading.Thread(target=backup.loop, daemon=True, name="backup").start()
 
     def shutdown() -> None:
         log.info("結束中…")
+        STOPPED.touch()
         scanners.stop_all()
         server.should_exit = True
 

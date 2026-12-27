@@ -26,6 +26,7 @@ MODELS = DATA / "models"
 GEO = DATA / "geo"
 LOG_PATH = DATA / "www.log"
 CONFIG_PATH = DATA / "config.json"
+STOPPED = DATA / "stopped"                       # 使用者自己結束程式的記號：有它在，定時檢查就不會把程式打開
 DEV = bool(os.environ.get("WWW_PORT"))               # 環境變數只供開發測試
 
 
@@ -65,6 +66,7 @@ DEFAULTS = {
     "transcode_cache_gb": 20,
     "geo_auto_download": True,   # 遇到新的國家 / 地區時自動下載地名包
     "remote_enabled": True,      # 用 Tailscale 從外面連線
+    "autostart": True,           # 登入 Windows 後啟動，並定時檢查有沒有在執行
     "backup_dir": "",
     "backup_days": 1,            # 每隔幾天自動備份資料庫（0＝不自動）
     "backup_models": True,

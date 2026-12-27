@@ -969,7 +969,7 @@ def sync_thumb(n: int, job: int, side: str = "a"):
 # ---------------------------------------------------------------- 遠端連線 / 自動啟動
 @app.get("/api/remote")
 def remote_info():
-    return {**remote.info(), "autostart": remote.autostart_enabled()}
+    return {**remote.info(), "autostart": bool(cfg.get("autostart"))}
 
 
 @app.get("/api/qr.png")
@@ -986,7 +986,7 @@ class AutostartIn(BaseModel):
 
 @app.post("/api/autostart")
 def autostart(body: AutostartIn):
-    return {"ok": remote.set_autostart(body.enabled), "enabled": remote.autostart_enabled()}
+    return {"ok": remote.set_autostart(body.enabled)}
 
 
 @app.post("/api/remote/enable")

@@ -1,4 +1,4 @@
-"""Tailscale 遠端連線、QR code、開機自動啟動。
+"""Tailscale 遠端連線、QR code、開機後自動檢查並啟動。
 
 程式本身只監聽本機 127.0.0.1（埠號可在設定頁更改，預設 8088）；外出時透過 `tailscale serve` 提供
 https://<電腦名>.<tailnet>.ts.net:8088（僅限自己的 tailnet，不對公開網路開放）。
@@ -169,10 +169,14 @@ def copy_to_clipboard(text: str) -> bool:
         return False
 
 
-# ---------------------------------------------------------------- 開機自動啟動
+# ---------------------------------------------------------------- 開機後自動檢查並啟動
+TASK = APP_NAME                                               # 工作排程器裡的名稱
+CHECK_MINUTES = 5
+
+
 def _startup_lnk() -> str:
     return os.path.join(os.environ.get("APPDATA", ""), "Microsoft", "Windows", "Start Menu", "Programs",
-                        "Startup", "時地人 WWW.lnk")
+                        "Startup", f"{TASK}.lnk")
 
 
 def launcher_command() -> tuple[str, str]:
@@ -182,37 +186,56 @@ def launcher_command() -> tuple[str, str]:
     return pyw, str(ROOT / "app.pyw")
 
 
-def make_shortcut(lnk_path: str, open_ui: bool = False) -> bool:
-    """建立啟動捷徑。open_ui=True 時啟動後順便打開網頁（手動啟動用）；開機自動啟動則不開。"""
-    exe, script = launcher_command()
-    ps = (
-        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:WWW_LNK);"
-        "$s.TargetPath=$env:WWW_EXE;$s.Arguments='\"'+$env:WWW_SCRIPT+'\"'+$env:WWW_ARGS;"
-        "$s.WorkingDirectory=$env:WWW_DIR;$s.IconLocation=$env:WWW_ICO;"
-        "$s.Description=$env:WWW_DESC;$s.Save()"
-    )
-    env = dict(os.environ, WWW_LNK=lnk_path, WWW_EXE=exe, WWW_SCRIPT=script, WWW_DIR=str(ROOT),
-               WWW_ICO=str(WEB / "icons" / "app.ico"), WWW_DESC=APP_NAME,
-               WWW_ARGS=" --open" if open_ui else "")
+def _powershell(script: str, what: str, **env: str) -> bool:
+    """執行一段 PowerShell；路徑等內容用環境變數傳入，不必處理引號。"""
+    exe, app = launcher_command()
+    env = {**os.environ, "WWW_EXE": exe, "WWW_SCRIPT": f'"{app}"', "WWW_DIR": str(ROOT), **env}
     try:
-        r = run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps],
-                timeout=30, env=env)
-        return r.returncode == 0 and os.path.exists(lnk_path)
+        r = run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                 "$ErrorActionPreference='Stop';" + script], timeout=60, env=env)
+        if r.returncode == 0:
+            return True
+        log.warning("%s失敗：%s", what, r.stderr.decode("mbcs", "replace").strip()[:300])
     except Exception as e:  # noqa: BLE001
-        log.warning("建立捷徑失敗：%s", e)
-        return False
+        log.warning("%s失敗：%s", what, e)
+    return False
 
 
-def autostart_enabled() -> bool:
-    return os.path.exists(_startup_lnk())
+def make_shortcut(lnk_path: str, args: str) -> bool:
+    """建立啟動捷徑。args：--open 啟動後順便打開網頁（手動啟動用）；--boot 登入 Windows 時用，不打開網頁。"""
+    return _powershell(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:WWW_LNK);"
+        "$s.TargetPath=$env:WWW_EXE;$s.Arguments=$env:WWW_SCRIPT+' '+$env:WWW_ARGS;"
+        "$s.WorkingDirectory=$env:WWW_DIR;$s.IconLocation=$env:WWW_ICO;$s.Description=$env:WWW_DESC;$s.Save()",
+        "建立捷徑", WWW_LNK=lnk_path, WWW_ARGS=args, WWW_ICO=str(WEB / "icons" / "app.ico"), WWW_DESC=APP_NAME,
+    ) and os.path.exists(lnk_path)
+
+
+def _make_task() -> bool:
+    """Windows 工作排程：每幾分鐘看一次程式有沒有在執行，沒有就打開。不需要系統管理員權限。"""
+    return _powershell(
+        "$a=New-ScheduledTaskAction -Execute $env:WWW_EXE -Argument ($env:WWW_SCRIPT+' --check') -WorkingDirectory $env:WWW_DIR;"
+        f"$t=New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes {CHECK_MINUTES});"
+        "$s=New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable "
+        "-Priority 5 -ExecutionTimeLimit (New-TimeSpan -Minutes 5);"            # 預設的優先權太低，會拖慢程式
+        "Register-ScheduledTask -TaskName $env:WWW_TASK -Action $a -Trigger $t -Settings $s "
+        "-Description $env:WWW_DESC -Force | Out-Null",
+        "建立定時檢查", WWW_TASK=TASK, WWW_DESC=f"每 {CHECK_MINUTES} 分鐘檢查{APP_NAME}有沒有在執行，沒有就自動啟動（在程式的設定頁可以關閉）")
+
+
+def _drop_task() -> bool:
+    return _powershell("Get-ScheduledTask | Where-Object TaskName -eq $env:WWW_TASK | Unregister-ScheduledTask -Confirm:$false",
+                       "取消定時檢查", WWW_TASK=TASK)
 
 
 def set_autostart(on: bool) -> bool:
-    lnk = Path(_startup_lnk())
+    cfg.set(autostart=on)
     if on:
-        return make_shortcut(str(lnk))
+        lnk, task = make_shortcut(_startup_lnk(), "--boot"), _make_task()
+        return lnk and task
     try:
-        lnk.unlink(missing_ok=True)
-        return True
-    except OSError:
+        Path(_startup_lnk()).unlink(missing_ok=True)
+    except OSError as e:
+        log.warning("移除開機捷徑失敗：%s", e)
         return False
+    return _drop_task()

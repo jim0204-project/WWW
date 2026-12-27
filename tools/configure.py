@@ -30,12 +30,12 @@ def main() -> int:
     if o.remote is not None:
         kw["remote_enabled"] = bool(o.remote)
     cfg.set(**kw)
-    ok = remote.make_shortcut(str(ROOT / "時地人 WWW.lnk"), open_ui=True)
+    ok = remote.make_shortcut(str(ROOT / "時地人 WWW.lnk"), "--open")
     if o.desktop:
         import ctypes
         buf = ctypes.create_unicode_buffer(300)
         ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf)      # 桌面（可能在 OneDrive 裡）
-        ok &= remote.make_shortcut(os.path.join(buf.value, "時地人 WWW.lnk"), open_ui=True)
+        ok &= remote.make_shortcut(os.path.join(buf.value, "時地人 WWW.lnk"), "--open")
     if o.autostart is not None:
         ok &= remote.set_autostart(bool(o.autostart))
     print("設定完成" if ok else "設定已儲存，但有捷徑沒有建立成功")
