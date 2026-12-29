@@ -4,10 +4,10 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from . import db, imaging
+from . import db, imaging, twins
 from .vec import find
 
-COLS = "id, path, name, kind, size, width, height, duration, taken_at, sha, dhash"
+COLS = "id, path, name, ext, kind, size, width, height, duration, vcodec, taken_at, taken_src, sha, dhash, twin_of"
 HAMMING_MAX = 4
 SIG_DIFF_MAX = 9.0      # 兩張縮圖（16x16 彩色）平均每個色階差異上限（0~255）
 
@@ -41,21 +41,29 @@ def _item(r) -> dict:
             "w": r["width"], "h": r["height"], "dur": r["duration"], "taken_at": r["taken_at"]}
 
 
-def _keep_index(items: list[dict]) -> int:
-    """建議保留哪一個：解析度最高 → 檔案最大 → 路徑最短。"""
-    return max(range(len(items)), key=lambda i: ((items[i]["w"] or 0) * (items[i]["h"] or 0), items[i]["size"],
-                                                 -len(items[i]["path"]), -i))
+def _group(rows: list) -> dict:
+    """建議保留最像原檔的那一份，排在最前面。"""
+    rows = sorted(rows, key=twins.rank, reverse=True)
+    return {"items": [_item(r) for r in rows], "keep": rows[0]["id"], "waste": sum(r["size"] for r in rows[1:])}
 
 
-def exact_groups() -> list[dict]:
-    rows = db.q(f"SELECT {COLS} FROM media WHERE sha IN (SELECT sha FROM media WHERE sha IS NOT NULL "
-                "GROUP BY sha HAVING COUNT(*) > 1) ORDER BY size DESC, sha, length(path), path")
-    groups: dict[str, list[dict]] = {}
-    for r in rows:
-        groups.setdefault(r["sha"], []).append(_item(r))
-    # 內容完全相同：保留路徑最短（通常是最原始的位置）的那一個
-    out = [{"items": items, "keep": items[0]["id"], "waste": sum(i["size"] for i in items[1:])} for items in groups.values()]
-    return sorted(out, key=lambda g: g["waste"], reverse=True)
+def _why(rows: list) -> str:
+    def differ(*cols) -> bool:
+        return len({tuple(r[c] for c in cols) for r in rows}) > 1
+
+    if rows[0]["sha"] and not differ("sha"):
+        return "內容完全相同"
+    if differ("ext") or (rows[0]["kind"] and differ("vcodec")):
+        return "格式不同"
+    return "尺寸不同" if differ("width", "height") else "重新存檔過"
+
+
+def same_groups() -> list[dict]:
+    """同一張照片（影片）存了好幾份。"""
+    fam: dict[int, list] = {}
+    for r in db.q(f"SELECT {COLS} FROM media WHERE twin_of IS NOT NULL OR id IN (SELECT twin_of FROM media WHERE twin_of IS NOT NULL)"):
+        fam.setdefault(r["twin_of"] or r["id"], []).append(r)
+    return sorted(({**_group(rows), "why": _why(rows)} for rows in fam.values() if len(rows) > 1), key=lambda g: g["waste"], reverse=True)
 
 
 def similar_groups() -> list[dict]:
@@ -99,14 +107,9 @@ def similar_groups() -> list[dict]:
     for members in comp.values():
         if len(members) < 2:
             continue
-        shas = {rows[i]["sha"] for i in members}
-        if len(shas) == 1 and None not in shas:
-            continue                                   # 全部是完全相同的檔案 → 已列在「完全相同」
-        items = [_item(rows[i]) for i in members]
-        items.sort(key=lambda it: ((it["w"] or 0) * (it["h"] or 0), it["size"]), reverse=True)
-        k = _keep_index(items)
-        out.append({"items": items, "keep": items[k]["id"],
-                    "waste": sum(it["size"] for n_, it in enumerate(items) if n_ != k)})
+        if len({rows[i]["twin_of"] or rows[i]["id"] for i in members}) == 1:
+            continue                                   # 已列在「同一張」
+        out.append(_group([rows[i] for i in members]))
     return sorted(out, key=lambda g: g["waste"], reverse=True)
 
 

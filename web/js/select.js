@@ -3,6 +3,8 @@ import { h, icon, get, post, num, fmtBytes, toast, attempt, modal, emit } from '
 
 const ALL_MAX = 2000;                                      // 超過這麼多張就不提供「全選」，避免一次選到整個照片庫
 
+export const copiesNote = (more) => `其中有照片影片在電腦裡存了不只一份，另外 ${num(more.count)} 個同一張的檔案（${fmtBytes(more.size)}）也會一起移到回收筒。`;
+
 export function selectMode({ grid, button, bar, extra, exit = false, onDeleted }) {
   let sel = null, busy = false;
   const sizes = new Map();
@@ -34,27 +36,30 @@ export function selectMode({ grid, button, bar, extra, exit = false, onDeleted }
   }
 
   // 刪除前列出縮圖，確認選到的是哪些
-  const confirm = (ids) => new Promise((resolve) => {
-    modal({
+  const confirm = async (ids) => {
+    const more = await post('/api/copies', { ids });
+    return new Promise((resolve) => modal({
       title: `刪除 ${num(ids.length)} 個照片影片？`,
       body: h('div', {},
         h('div', { class: 'delthumbs' }, ids.slice(0, 12).map((i) => h('img', { src: `/thumb/${i}`, alt: '' })), ids.length > 12 ? h('span', {}, `還有 ${num(ids.length - 12)} 個`) : null),
-        h('p', { style: { margin: '10px 0 4px' } }, `會把這 ${num(ids.length)} 個檔案（${fmtBytes(bytesOf(ids))}）從電腦的照片資料夾移到 Windows 資源回收筒，可以從回收筒還原。`)),
+        h('p', { style: { margin: '10px 0 4px' } }, `會把這 ${num(ids.length)} 個檔案（${fmtBytes(bytesOf(ids))}）從電腦的照片資料夾移到 Windows 資源回收筒，可以從回收筒還原。`),
+        more.count ? h('p', { style: { margin: '4px 0' } }, copiesNote(more)) : null),
       actions: [{ label: '取消', value: false }, { label: '移到資源回收筒', cls: 'danger', value: true }],
       onClose: (v) => resolve(v === true),
-    });
-  });
+    }));
+  };
 
   async function remove() {
     const ids = [...sel];
-    if (busy || !ids.length || !await confirm(ids)) return;
+    if (busy || !ids.length) return;
+    try { if (!await confirm(ids)) return; } catch (e) { toast(e.message, 'err'); return; }
     busy = true;
     const text = h('b', {}, '刪除中…');
     bar.replaceChildren(h('div', { class: 'spinner' }), text);
     let ok = 0, bad = 0, err = '';
     try {
       for (let i = 0; i < ids.length; i += 50) {
-        const r = await post('/api/delete', { ids: ids.slice(i, i + 50) });
+        const r = await post('/api/delete', { ids: ids.slice(i, i + 50), copies: true });
         ok += r.deleted.length; bad += r.failed.length;
         text.textContent = `刪除中… ${num(Math.min(i + 50, ids.length))} / ${num(ids.length)}`;
       }

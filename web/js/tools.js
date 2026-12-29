@@ -115,47 +115,56 @@ async function organizeTab(body) {
 
 // ---------------------------------------------------------------- 重複項目
 async function dupesTab(body) {
-  let alive = true, mode = 'exact';
+  let alive = true, mode = 'same';
   const sel = new Set(), out = h('div');
   body.replaceChildren(h('div', { class: 'row', style: { marginBottom: '12px' } },
-    segmented([['exact', '完全相同'], ['similar', '畫面相似']], mode, (v) => { mode = v; sel.clear(); load(); }),
-    h('span', { class: 'sub grow' }, '「完全相同」是內容一模一樣的檔案；「畫面相似」是同一張照片的縮小、轉存或重新壓縮版本。')), out);
+    segmented([['same', '同一張'], ['similar', '畫面相似']], mode, (v) => { mode = v; sel.clear(); load(); }),
+    h('span', { class: 'sub grow', style: { minWidth: '260px' } }, '「同一張」是同一張照片或同一段影片存了好幾份，瀏覽時已經只顯示一份；「畫面相似」是看起來很像、但不一定是同一張，請逐組確認。')), out);
 
   async function load() {
     out.replaceChildren(spinCard('比對中…'));
     let d;
     try { d = await get('/api/dupes', { mode }); } catch (e) { out.replaceChildren(h('div', { class: 'card' }, e.message)); return; }
     if (!alive) return;
-    const bar = h('div', { class: 'stickybar' }), list = h('div'), items = d.groups.flatMap((g) => g.items);
+    const bar = h('div', { class: 'stickybar' }), list = h('div'), more = h('div', { style: { textAlign: 'center', margin: '14px 0' } }), items = d.groups.flatMap((g) => g.items);
+    let shown = 0;                                        // 一次只畫一部分，手機才不會卡
+    const cells = new Map();
     const drawBar = () => {
       bar.replaceChildren(
-        h('button', { class: 'btn sm', onclick: () => { for (const g of d.groups) for (const it of g.items) it.id === g.keep ? sel.delete(it.id) : sel.add(it.id); drawGroups(); } }, '每組只留一個（自動勾選）'),
-        h('button', { class: 'btn sm ghost', onclick: () => { sel.clear(); drawGroups(); } }, '全部取消'),
+        h('button', { class: 'btn sm', onclick: () => { for (const g of mode === 'same' ? d.groups : d.groups.slice(0, shown)) for (const it of g.items) it.id === g.keep ? sel.delete(it.id) : sel.add(it.id); redraw(); } }, mode === 'same' ? `${num(d.total_groups)} 組都只留原檔（自動勾選）` : `畫面上的 ${num(shown)} 組各留一個（自動勾選）`),
+        h('button', { class: 'btn sm ghost', onclick: () => { sel.clear(); redraw(); } }, '全部取消'),
         h('span', { class: 'grow' }),
         h('b', {}, sel.size ? selected(sel, items) : '尚未勾選'),
         h('button', { class: 'btn danger', disabled: !sel.size, onclick: () => removeSelected(sel, load), html: `${icon('trash')}移到資源回收筒` }));
     };
-    const drawGroups = () => {
-      list.replaceChildren(...d.groups.map((g, gi) => h('div', { class: 'dgroup' },
-        h('header', {}, h('b', {}, `第 ${gi + 1} 組`), `${g.items.length} 個檔案`, h('span', { class: 'badge orange' }, `多佔 ${fmtBytes(g.waste)}`)),
-        h('div', { class: 'ditems' }, g.items.map((it, k) => {
-          const on = sel.has(it.id);
-          return h('div', { class: `ditem ${on ? 'del' : it.id === g.keep ? 'keep' : ''}` },
-            h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(g.items.map(toItem)), k, { onDeleted: load }) },
-              h('span', { class: `badge tag ${on ? 'red' : it.id === g.keep ? 'green' : 'gray'}` }, on ? '將刪除' : it.id === g.keep ? '建議保留' : '保留')),
-            h('div', { class: 'meta' }, h('b', { title: it.name }, it.name), h('div', { class: 'path', title: it.path }, it.path),
-              h('div', {}, `${fmtBytes(it.size)}${notes(it)}`), h('div', { class: 'sub' }, fmtDateTime(it.taken_at))),
-            h('label', {}, pickBox(sel, it.id, drawGroups), '刪除這個'));
-        })))));
+    const cell = (g, it, k) => {
+      const on = sel.has(it.id);
+      return h('div', { class: `ditem ${on ? 'del' : it.id === g.keep ? 'keep' : ''}` },
+        h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(g.items.map(toItem)), k, { oneFile: true, onDeleted: load }) },
+          h('span', { class: `badge tag ${on ? 'red' : it.id === g.keep ? 'green' : 'gray'}` }, on ? '將刪除' : it.id === g.keep ? '建議保留' : '保留')),
+        h('div', { class: 'meta' }, h('b', { title: it.name }, it.name), h('div', { class: 'path', title: it.path }, it.path),
+          h('div', {}, `${fmtBytes(it.size)}${notes(it)}`), h('div', { class: 'sub' }, fmtDateTime(it.taken_at))),
+        h('label', {}, pickBox(sel, it.id, () => { paint(it.id); drawBar(); }), '刪除這個'));
+    };
+    const paint = (id) => { const c = cells.get(id), el = cell(c.g, c.it, c.k); c.el.replaceWith(el); c.el = el; };
+    const redraw = () => { for (const id of cells.keys()) paint(id); drawBar(); };
+    const grow = () => {
+      const part = d.groups.slice(shown, shown + 60);
+      list.append(...part.map((g, n) => h('div', { class: 'dgroup' },
+        h('header', {}, h('b', {}, `第 ${num(shown + n + 1)} 組`), `${g.items.length} 個檔案`, g.why ? h('span', { class: 'badge gray' }, g.why) : null, h('span', { class: 'badge orange' }, `多佔 ${fmtBytes(g.waste)}`)),
+        h('div', { class: 'ditems' }, g.items.map((it, k) => { const el = cell(g, it, k); cells.set(it.id, { g, it, k, el }); return el; })))));
+      shown += part.length;
+      more.replaceChildren(shown < d.groups.length ? h('button', { class: 'btn', onclick: grow }, `再顯示 60 組（還有 ${num(d.groups.length - shown)} 組）`) : '');
       drawBar();
     };
     out.replaceChildren(
       h('div', { class: 'stats' }, stat(num(d.total_groups), '組重複', 'orange'), stat(fmtBytes(d.waste), '可釋放的空間')),
       (d.hashing || d.unprocessed) ? h('p', { class: 'sub' }, `還有 ${num(d.hashing + d.unprocessed)} 個檔案正在背景比對，結果會陸續增加。`) : null,
-      d.groups.length ? list : emptyBox('check', `沒有找到${mode === 'exact' ? '完全相同' : '畫面相似'}的項目`),
+      d.groups.length ? list : emptyBox('check', mode === 'same' ? '沒有同一張存了好幾份的檔案' : '沒有找到畫面相似的項目'),
+      more,
       d.total_groups > d.groups.length ? h('p', { class: 'sub' }, `先顯示佔用空間最多的 ${d.groups.length} 組，處理完再重新整理就會看到其餘的。`) : null,
       d.groups.length ? bar : null);
-    if (d.groups.length) drawGroups();
+    if (d.groups.length) grow();
   }
   await load();
   return () => { alive = false; };
@@ -164,8 +173,15 @@ async function dupesTab(body) {
 async function removeSelected(sel, reload) {
   if (!sel.size || !await confirmDialog('移到資源回收筒？', `將把勾選的 ${num(sel.size)} 個檔案移到 Windows 資源回收筒。\n之後若後悔，可以到回收筒還原。`, { ok: '移到回收筒', cls: 'danger' })) return;
   attempt(async () => {
-    const r = await post('/api/delete', { ids: [...sel] });
+    const ids = [...sel], r = { deleted: [], failed: [], freed: 0 };
     sel.clear();
+    try {
+      for (let i = 0; i < ids.length; i += 50) {                  // 分批送，數量多時才不會等到斷線
+        if (ids.length > 50) toast(`刪除中… ${num(i)} / ${num(ids.length)}`);
+        const x = await post('/api/delete', { ids: ids.slice(i, i + 50) });
+        r.deleted.push(...x.deleted); r.failed.push(...x.failed); r.freed += x.freed;
+      }
+    } catch (e) { reload(); throw e; }
     toast(`已移除 ${num(r.deleted.length)} 個檔案，釋放 ${fmtBytes(r.freed)}${r.failed.length ? `（${r.failed.length} 個失敗）` : ''}`, r.failed.length ? 'err' : 'ok');
     emit('library-changed'); emit('status-refresh');
     reload();
@@ -188,7 +204,7 @@ async function largeTab(body) {
   function draw() {
     const max = items.length ? items[0].size : 1;
     const rows = items.map((it, k) => h('div', { class: 'lrow' }, pickBox(sel, it.id, draw),
-      h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(items.map(toItem)), k, { onDeleted: () => load() }) }),
+      h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(items.map(toItem)), k, { oneFile: true, onDeleted: () => load() }) }),
       h('div', { style: { minWidth: 0 } }, h('b', { title: it.path }, it.name), h('small', {}, it.path), h('small', {}, `${fmtDateTime(it.taken_at)}${notes(it)}`)),
       h('div', { class: 'sz' }, fmtBytes(it.size), h('i', { style: { width: `${Math.max(4, it.size / max * 84)}px` } }))));
     out.replaceChildren(

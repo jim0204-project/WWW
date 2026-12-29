@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from . import categories, dates, db, facecheck, faces, imaging, meta
+from . import categories, dates, db, facecheck, faces, imaging, meta, twins
 from .config import IMAGE_EXT, SKIP_DIRS, VIDEO_EXT, bind_lib, cfg, current_lib, use_lib
 from .geo import geocoder
 
@@ -159,8 +159,11 @@ class Scanner:
                 dates.apply_inferred()
             self._set(checks=self.state["checks"] + 1, last_check=time.time())
             self._geo_supplement()
-            if (self._process(root) and self._face_quality() and self._cluster() and self._judge_faces()
+            done = self._process(root)
+            twins.refresh()
+            if (done and self._face_quality() and self._cluster() and self._judge_faces()
                     and self._classify(root) and self._hash(root)):
+                twins.refresh()                    # 完全相同的檔案要比對完才知道
                 break
             if self._stop.is_set() or self.root() is None:
                 return
@@ -296,6 +299,7 @@ class Scanner:
     def forget(self, mid: int) -> None:
         """從資料庫移除一個項目及其衍生檔（不動原始檔）。"""
         faces.remove_media_faces(mid)
+        db.execute("UPDATE media SET twin_of=NULL WHERE twin_of=?", (mid,))
         db.execute("DELETE FROM media WHERE id=?", (mid,))
         imaging.remove_derived(mid)
 

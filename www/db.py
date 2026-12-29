@@ -184,7 +184,8 @@ def init() -> None:
         # 舊版資料庫補上新欄位
         for tab, col, typ in (("media", "category", "TEXT"), ("media", "cat_manual", "INTEGER NOT NULL DEFAULT 0"),
                               ("faces", "guess", "INTEGER"),                                    # 待確認：可能是哪一位
-                              ("media", "taken_orig", "TEXT"), ("faces", "quality", "REAL"), ("faces", "fake", "REAL"),
+                              ("media", "taken_orig", "TEXT"), ("media", "twin_of", "INTEGER"),   # 同一張的另一份：代表是哪個編號
+                              ("faces", "quality", "REAL"), ("faces", "fake", "REAL"),
                               ("faces", "hint", "INTEGER"), ("faces", "hint_sim", "REAL"),      # 零散的臉可能是誰
                               ("face_reject", "soft", "INTEGER NOT NULL DEFAULT 0"),            # 1：原本就不在那個人底下
                               ("pair_model", "sure", "REAL"),                                   # 自動調整出來的把握標準
@@ -198,6 +199,7 @@ def init() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS ix_faces_guess ON faces(guess)")
         c.execute("CREATE INDEX IF NOT EXISTS ix_faces_hint ON faces(hint)")
         c.execute("CREATE INDEX IF NOT EXISTS ix_media_cat ON media(category)")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_media_twin ON media(twin_of) WHERE twin_of IS NOT NULL")
         c.commit()
 
 

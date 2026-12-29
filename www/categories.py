@@ -210,14 +210,14 @@ def summary() -> dict:
     images = db.count("media WHERE kind=0")
     least = max(3, min(30, images // 1000))           # 張數太少的種類不自動建立分類
     out, small = [], 0
-    for r in db.q("SELECT category k, COUNT(*) n, SUM(size) b FROM media WHERE category IS NOT NULL "
+    for r in db.q("SELECT category k, COUNT(*) n, SUM(size) b FROM media WHERE category IS NOT NULL AND twin_of IS NULL "
                   "GROUP BY category ORDER BY n DESC"):
         if r["k"] not in NAMES:
             continue
         if r["n"] < least and r["k"] not in PRIORITY:
             small += r["n"]
             continue
-        covers = db.col("SELECT id FROM media WHERE category=? ORDER BY taken_at DESC, id DESC LIMIT 4", (r["k"],))
+        covers = db.col("SELECT id FROM media WHERE category=? AND twin_of IS NULL ORDER BY taken_at DESC, id DESC LIMIT 4", (r["k"],))
         out.append({"key": r["k"], "name": NAMES[r["k"]], "count": r["n"], "bytes": r["b"], "covers": covers})
     return {"categories": out, "small": small, "least": least, "images": images, "done": db.count("media_emb"),
             "available": classifier.available, "names": NAMES}

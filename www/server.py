@@ -18,7 +18,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
 from . import (__version__, backup, categories, dates, db, dupes, faces, facecheck, follow, icloud, imaging, learn, libs, organize,
-               publish, remote, syncer)
+               publish, remote, syncer, twins)
 from .config import APP_NAME, FFMPEG, PORT, WEB, WEB_IMAGE_EXT, WEB_VIDEO_EXT, cfg, current_lib, lib_of_item, use_lib
 from .geo import geocoder
 from .scanner import ensure_thumb, scanner, scanners
@@ -120,6 +120,7 @@ def build_where(p) -> tuple[str, list]:
     def ints(key: str) -> list[int]:
         return [int(x) for x in (p.get(key) or "").split(",") if x.strip().lstrip("-").isdigit()]
 
+    add(twins.SHOWN)                        # 同一張有好幾份時只顯示一份
     if p.get("kind") in ("image", "video"):
         add("m.kind=?", int(p["kind"] == "video"))
     for key, col in (("y", "m.year"), ("mo", "m.month"), ("d", "m.day")):
@@ -168,8 +169,9 @@ def build_where(p) -> tuple[str, list]:
     if p.get("batch"):                      # 同一分鐘整批存檔、沒有拍攝時間的
         add(f"m.taken_at BETWEEN ? AND ? AND m.taken_src IN {dates.GUESSED}", p["batch"][:16], p["batch"][:16] + ":99")
     if q := (p.get("q") or "").strip():
-        add("m.path LIKE ? ESCAPE '\\'", "%" + re.sub(r"([\\%_])", r"\\\1", q) + "%")
-    return (" WHERE " + " AND ".join(w)) if w else "", a
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", q) + "%"
+        add("(m.path LIKE ? ESCAPE '\\' OR m.id IN (SELECT twin_of FROM media WHERE path LIKE ? ESCAPE '\\'))", like, like)
+    return " WHERE " + " AND ".join(w), a
 
 
 def _media_path(mid: int) -> tuple[dict, str]:
@@ -200,9 +202,10 @@ app.mount("/static", StaticFiles(directory=str(WEB)), name="static")
 # ---------------------------------------------------------------- 狀態與設定
 @app.get("/api/status")
 def status():
-    c = db.q1("SELECT COUNT(*) total, COALESCE(SUM(kind=0),0) images, COALESCE(SUM(kind=1),0) videos, "
-              "COALESCE(SUM(lat IS NOT NULL),0) gps, COALESCE(SUM(size),0) bytes, "
-              "COALESCE(SUM(taken_src='mtime'),0) undated FROM media")
+    c = db.q1(f"SELECT COALESCE(SUM({twins.SHOWN}),0) total, COALESCE(SUM(kind=0 AND {twins.SHOWN}),0) images, "
+              f"COALESCE(SUM(kind=1 AND {twins.SHOWN}),0) videos, COUNT(twin_of) copies, "
+              f"COALESCE(SUM(lat IS NOT NULL AND {twins.SHOWN}),0) gps, COALESCE(SUM(size),0) bytes, "
+              "COALESCE(SUM(taken_src='mtime'),0) undated FROM media m")
     pd = cfg.photo_dir
     return {
         "version": __version__,
@@ -367,14 +370,17 @@ def date_fix(action: str, body: DatesIn):
     try:
         if action == "apply":
             n = dates.apply_suggestions(body.ids)
+            twins.share_date(body.ids)
         elif action == "set":
             n = dates.set_date(body.ids, body.when or "")
+            twins.share_date(body.ids)
         elif action == "reset":
-            n = dates.reset(body.ids)
+            n = dates.reset(twins.family(body.ids))
         else:
             raise HTTPException(404, "沒有這個動作")
     except ValueError as e:
         raise HTTPException(400, str(e) if "日期" in str(e) else "日期格式不正確") from e
+    twins.refresh()
     return {"ok": True, "count": n}
 
 
@@ -469,6 +475,9 @@ def media_detail(mid: int):
     d["faces"] = [dict(f) for f in db.q(
         "SELECT f.id, f.x, f.y, f.w, f.h, f.person_id, p.name FROM faces f LEFT JOIN persons p ON p.id=f.person_id "
         "WHERE f.media_id=? ORDER BY f.x", (mid,))]
+    d["copies"] = [dict(r) for r in db.q(
+        "SELECT id, path, size FROM media WHERE id != ? AND (twin_of = ? OR id = ? OR twin_of = ?) ORDER BY id",
+        (mid, mid, d["twin_of"], d["twin_of"]))]
     if d["kind"] == 1:
         d["play"] = "direct" if d["ext"] in WEB_VIDEO_EXT and (d.get("vcodec") or "") in DIRECT_CODECS else "transcode"
     else:
@@ -558,8 +567,8 @@ def _person_rows(where: str = "", args=()) -> list[dict]:
         "CASE WHEN x < 0.56*w OR x + 1.56*w > 1 OR y < 0.41*h OR y + 1.29*h > 1 THEN 0.3 ELSE 1 END) "
         "FROM faces WHERE person_id IS NOT NULL GROUP BY person_id")}
     rows = db.q("SELECT p.id, p.name, p.hidden, p.nonhuman, p.cover_face, "
-                "(SELECT COUNT(DISTINCT f.media_id) FROM faces f WHERE f.person_id=p.id) cnt, "
-                "(SELECT COUNT(*) FROM faces f WHERE f.person_id=p.id) nfaces "
+                f"(SELECT COUNT(DISTINCT f.media_id) FROM faces f WHERE f.person_id=p.id AND {twins.SHOWN_FACE}) cnt, "
+                f"(SELECT COUNT(*) FROM faces f WHERE f.person_id=p.id AND {twins.SHOWN_FACE}) nfaces "
                 f"FROM persons p {where}", args)
     valid_cover = {r["id"]: r["person_id"] for r in db.q(
         "SELECT id, person_id FROM faces WHERE id IN (SELECT cover_face FROM persons WHERE cover_face IS NOT NULL)")}
@@ -578,7 +587,7 @@ def _person(pid: int) -> dict:
     return rows[0]
 
 
-_FREE = "person_id IS NULL AND guess IS NULL AND locked=0"
+_FREE = f"person_id IS NULL AND guess IS NULL AND locked=0 AND {twins.SHOWN_FACE}"
 LOOSE = {"loose": f"{_FREE} AND {facecheck.CLEAR_SQL} AND COALESCE(fake, 0) < {facecheck.FAKE_FACE}",
          "weak": f"{_FREE} AND NOT ({facecheck.CLEAR_SQL})",
          "fake": f"{_FREE} AND {facecheck.CLEAR_SQL} AND COALESCE(fake, 0) >= {facecheck.FAKE_FACE}"}
@@ -586,10 +595,10 @@ LOOSE = {"loose": f"{_FREE} AND {facecheck.CLEAR_SQL} AND COALESCE(fake, 0) < {f
 
 @app.get("/api/persons")
 def persons():
-    rows = _person_rows()
+    rows = [p for p in _person_rows() if p["count"] or p["name"]]
     rows.sort(key=lambda p: (0 if p["name"] else 1, -p["count"]))
-    ask = {p: n for p, n in db.q("SELECT COALESCE(guess, hint) p, COUNT(*) FROM faces WHERE guess IS NOT NULL OR "
-                                    "(hint IS NOT NULL AND person_id IS NULL) GROUP BY p")}
+    ask = {p: n for p, n in db.q("SELECT COALESCE(guess, hint) p, COUNT(*) FROM faces WHERE (guess IS NOT NULL OR "
+                                 f"(hint IS NOT NULL AND person_id IS NULL)) AND {twins.SHOWN_FACE} GROUP BY p")}
     for p in rows:
         p["unsure"] = ask.get(p["id"], 0)
     return {"persons": rows, "loose": db.count(f"faces WHERE {LOOSE['loose']}"), "total_faces": db.count("faces")}
@@ -609,7 +618,7 @@ def person_detail(pid: int, suggest: int = 1):
     out["evidence"] = learn.evidence(pid)
     out["linked"] = [{"id": r["id"], "name": r["name"] or "未命名"} for r in db.q(
         f"SELECT id, name FROM persons WHERE id IN ({db.marks(near)})", near)]
-    out["unsure"] = db.count(f"faces WHERE {follow.unsure_where([pid, *near])}")
+    out["unsure"] = db.count(f"faces WHERE {follow.unsure_where([pid, *near])} AND {twins.SHOWN_FACE}")
     u = learn.undo_info()
     out["can_undo_split"] = bool(u and pid in (u["person"], u["other"]))
     return out
@@ -679,7 +688,7 @@ def person_unsure(pid: int, limit: int = 300):
     """待確認的臉：程式在這個人和容易搞混的人之間沒有把握。"""
     who = [pid, *learn.linked(pid)]
     rows = db.q(f"SELECT {FACE_COLS}, COALESCE(f.guess, f.hint) guess FROM faces f JOIN media m ON m.id=f.media_id "
-                f"WHERE {follow.unsure_where(who)} ORDER BY COALESCE(f.guess, f.hint) != ?, f.hint_sim DESC, f.size_px DESC LIMIT ?", (pid, limit))
+                f"WHERE {follow.unsure_where(who)} AND {twins.SHOWN} ORDER BY COALESCE(f.guess, f.hint) != ?, f.hint_sim DESC, f.size_px DESC LIMIT ?", (pid, limit))
     return {"faces": [dict(r) for r in rows]}
 
 
@@ -713,7 +722,7 @@ def person_split_undo():
 @app.get("/api/persons/{pid}/faces")
 def person_faces(pid: int, offset: int = 0, limit: int = 300):
     rows = db.q(f"SELECT {FACE_COLS}, f.manual FROM faces f JOIN media m ON m.id=f.media_id "
-                "WHERE f.person_id=? ORDER BY m.taken_at DESC LIMIT ? OFFSET ?", (pid, limit, offset))
+                f"WHERE f.person_id=? AND {twins.SHOWN} ORDER BY m.taken_at DESC LIMIT ? OFFSET ?", (pid, limit, offset))
     return {"faces": [dict(r) for r in rows]}
 
 
@@ -805,7 +814,7 @@ class CategorySetIn(BaseModel):
 @app.post("/api/categories/set")
 def category_set(body: CategorySetIn):
     with refuse():
-        return {"ok": True, "count": categories.set_category(body.ids[:100_000], body.category)}
+        return {"ok": True, "count": categories.set_category(twins.family(body.ids[:100_000]), body.category)}
 
 
 # ---------------------------------------------------------------- 地點
@@ -879,9 +888,9 @@ def organize_status():
 
 
 @app.get("/api/dupes")
-def dupes_list(mode: str = "exact"):
-    groups = dupes.similar_groups() if mode == "similar" else dupes.exact_groups()
-    return {"groups": groups[:500], "total_groups": len(groups), "waste": sum(g["waste"] for g in groups),
+def dupes_list(mode: str = "same"):
+    groups = dupes.similar_groups() if mode == "similar" else dupes.same_groups()
+    return {"groups": groups[:500] if mode == "similar" else groups, "total_groups": len(groups), "waste": sum(g["waste"] for g in groups),
             "hashing": db.count("media WHERE sha IS NULL AND size IN (SELECT size FROM media GROUP BY size HAVING COUNT(*) > 1)"),
             "unprocessed": db.count("media WHERE (processed & 1)=0")}
 
@@ -893,6 +902,15 @@ def large_list(kind: str = "", offset: int = 0, limit: int = 100):
 
 class DeleteIn(BaseModel):
     ids: list[int]
+    copies: bool = False                                # 同一張的其他份也一起刪除
+
+
+@app.post("/api/copies")
+def copies_of(body: DeleteIn):
+    """這些項目另外還有幾份、多大（刪除前要告訴使用者）。"""
+    more = sorted(set(twins.family(body.ids[:100_000])) - set(body.ids))
+    return {"count": len(more), "size": sum(db.val(f"SELECT COALESCE(SUM(size),0) FROM media WHERE id IN ({db.marks(p)})", p)
+                                            for p in (more[i:i + 500] for i in range(0, len(more), 500)))}
 
 
 @app.post("/api/delete")
@@ -904,7 +922,7 @@ def delete_media(body: DeleteIn):
     if root is None:
         raise HTTPException(400, "尚未設定照片資料夾")
     deleted, failed, freed = [], [], 0
-    for mid in body.ids[:5000]:
+    for mid in (twins.family(body.ids[:5000]) if body.copies else body.ids[:5000]):
         r = db.q1("SELECT path, size FROM media WHERE id=?", (mid,))
         if r is None:
             continue
@@ -919,6 +937,7 @@ def delete_media(body: DeleteIn):
             log.warning("刪除失敗 %s: %s", full, e)
             failed.append({"id": mid, "path": r["path"], "error": str(e)[:120]})
     faces.cleanup_persons()
+    twins.refresh()
     return {"deleted": deleted, "failed": failed, "freed": freed}
 
 

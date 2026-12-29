@@ -1,5 +1,5 @@
 // 全螢幕檢視器：照片 / 影片、左右切換、縮放、資訊面板（時 · 人 · 地）、人臉命名
-import { h, icon, get, post, modal, fmtDateTime, fmtBytes, fmtDur, placeName, toast, attempt, confirmDialog,
+import { h, icon, get, post, num, modal, fmtDateTime, fmtBytes, fmtDur, placeName, toast, attempt, confirmDialog,
   isMobile, emit, loadLeaflet, TILE_URL, TILE_ATTR, askDate, learnToast, boxStyle, personCard } from './ui.js';
 
 export const staticSource = (items) => ({
@@ -335,7 +335,7 @@ export function openViewer(source, index, opts = {}) {
         h('div', { class: 'minimap' }),
         h('button', { class: 'btn sm green', style: { marginTop: '10px' }, html: `${icon('map')}看這附近拍的照片`, onclick: () => { close(); location.hash = `#/where?lat=${d.lat}&lon=${d.lon}&z=15`; } }));
     } else where.push(h('div', { class: 'sub' }, '這個檔案沒有 GPS 位置資訊'));
-    const row = (k, v) => (v ? [h('dt', {}, k), h('dd', {}, v)] : []);
+    const row = (k, v) => (v && v.length !== 0 ? [h('dt', {}, k), h('dd', {}, v)] : []);
     info.replaceChildren(
       isMobile() ? h('div', { class: 'row', style: { justifyContent: 'flex-end' } }, h('button', { class: 'btn ghost icon', html: icon('x'), onclick: () => toggleInfo(false) })) : null,
       sec('blue', 'clock', '時間 WHEN', h('div', { class: 'big' }, fmtDateTime(d.taken_at)), h('div', { class: 'sub' }, SRC_NOTE[d.taken_src] || ''),
@@ -346,7 +346,7 @@ export function openViewer(source, index, opts = {}) {
       sec('green', 'pin', '地點 WHERE', ...where),
       sec('orange', 'users', '人物 WHO', people),
       sec('navy', d.kind === 1 ? 'video' : 'image', '檔案', h('dl', {},
-        ...row('名稱', d.name), ...row('分類', d.category_name), ...row('位置', d.path), ...row('大小', fmtBytes(d.size)),
+        ...row('名稱', d.name), ...row('分類', d.category_name), ...row('位置', d.path), ...row('另外還有', d.copies.map((c) => h('div', {}, `${c.path}（${fmtBytes(c.size)}）`))), ...row('大小', fmtBytes(d.size)),
         ...row('尺寸', d.width ? `${d.width} × ${d.height}` : ''), ...row('長度', d.kind === 1 ? fmtDur(d.duration) : ''),
         ...row('相機', d.camera), ...row('編碼', d.vcodec), ...row('備註', d.error))),
     );
@@ -364,15 +364,17 @@ export function openViewer(source, index, opts = {}) {
   // ---------- 刪除 ----------
   async function del() {
     if (!item) return;
-    if (!await confirmDialog('移到資源回收筒？', '這個檔案會從照片資料夾移到 Windows 資源回收筒，之後可以從回收筒還原。', { ok: '移到回收筒', cls: 'danger' })) return;
+    const id = item[0], copies = opts.oneFile ? null : await post('/api/copies', { ids: [id] }).catch(() => null);
+    if (!opts.oneFile && !copies) { toast('連不上電腦，請再試一次', 'err'); return; }
+    if (!await confirmDialog('移到資源回收筒？', `這個檔案會從照片資料夾移到 Windows 資源回收筒，之後可以從回收筒還原。${copies?.count ? `\n這一張在電腦裡存了 ${num(copies.count + 1)} 份，會一起移過去。` : ''}`, { ok: '移到回收筒', cls: 'danger' })) return;
     attempt(async () => {
-      const res = await post('/api/delete', { ids: [item[0]] });
+      const res = await post('/api/delete', { ids: [id], copies: !opts.oneFile });
       if (res.failed.length) throw new Error(`刪除失敗：${res.failed[0].error}`);
       toast('已移到資源回收筒', 'ok');
       emit('status-refresh');
       if (source.items) source.items.splice(cur, 1);
       await source.reload(true);
-      opts.onDeleted?.(item[0]);
+      opts.onDeleted?.(id);
       if (!source.total) close(); else show(Math.min(cur, source.total - 1));
     });
   }

@@ -145,10 +145,10 @@ async function poll() {
   const card = document.getElementById('scan-card');
   if (!st.photo_dir) card.innerHTML = '<b>尚未設定資料夾</b><br>到「設定」選擇照片資料夾';
   else if (busy) card.innerHTML = `<b>${label}</b><br>${s.total ? `${num(s.done)} / ${num(s.total)}` : `${num(s.done)} 個檔案`}<div class="bar"><i style="width:${pct}%"></i></div>`;
-  else card.innerHTML = `<b>${num(st.counts.total)} 個項目</b><br>照片 ${num(st.counts.images)}・影片 ${num(st.counts.videos)}${s.error ? `<br><span style="color:#FFB27A">${s.error}</span>` : ''}`;
+  else card.innerHTML = `<b>${num(st.counts.total)} 個項目</b><br>照片 ${num(st.counts.images)}・影片 ${num(st.counts.videos)}${st.counts.copies ? `<br>重複的 ${num(st.counts.copies)} 份不顯示` : ''}${s.error ? `<br><span style="color:#FFB27A">${s.error}</span>` : ''}`;
   document.getElementById('topbar-scan').innerHTML = busy ? `<span class="spinner"></span>${label}${s.total ? ` ${Math.round(pct)}%` : ''}` : '';
   // 資料有變動（新增 / 刪除 / 掃描告一段落）時通知各頁面重新整理
-  const key = `${st.counts.total}|${st.photo_dir}|${busy ? '' : st.counts.faces}`;
+  const key = `${st.counts.total}|${st.counts.copies}|${st.photo_dir}|${busy ? '' : st.counts.faces}`;
   if (lastKey && key !== lastKey) emit('library-changed');
   lastKey = key;
   pollTimer = setTimeout(poll, busy ? 2000 : 12000);
