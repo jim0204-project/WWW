@@ -31,13 +31,16 @@ FIXED = "('manual','match','icloud','seq','near','about','era')"        # 修正
 ERA_MIN = 20                          # 同一支手機至少要有這麼多張有日期的照片，才拿來估時期
 TODO = ("mtime", "near", "about")     # 還能再推算得更準的
 SURE = ("exif", "video", "made", "icloud")      # 記著確實的時間，可以拿來當參考
+BATCH_MIN = 10                        # 同一分鐘這麼多張 → 多半是整批存檔的時間
+# 知道確實是哪一天的（給「歷史上的今天」用）：不要推估的，也不要整批存檔的那些時間
+DAY_SURE = (f"m.taken_src NOT IN ('mtime','near','about','era') AND NOT (m.taken_src IN {GUESSED} AND substr(m.taken_at,1,16) IN "
+            f"(SELECT substr(taken_at,1,16) t FROM media WHERE taken_src IN {GUESSED} GROUP BY t HAVING COUNT(*) >= {BATCH_MIN}))")
 _COPY = re.compile(r"\(\d+\)(?=\.[^.]+$)")             # iCloud 同步資料夾遇到同名檔案會加上 (1)、(2)
 _IMG = re.compile(r"^IMG_E?(\d{4})\.", re.I)
 RUN_GAP = 120                         # 同一批匯出的檔案，寫入時間前後相差不超過這麼多秒
 SEQ_NEAR = 30                         # 流水號相差這麼多以內才拿來當參考
 MAX_SPAN = timedelta(days=7)          # 前後的照片相隔不超過這麼久，才算推得準
 NEAR_N = 8                            # 參考最接近的這麼多張
-BATCH_MIN = 10                        # 同一分鐘這麼多張 → 多半是整批存檔的時間
 _POP = np.array([bin(i).count("1") for i in range(65536)], np.uint8)
 _cache: dict[int, tuple] = {}
 _pack_cache: dict[tuple, list] = {}

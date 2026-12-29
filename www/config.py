@@ -62,6 +62,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DEFAULTS = {
     "rescan_minutes": 15,
     "faces_enabled": True,
+    "memories": True,            # 「時間」頁最上方的「歷史上的今天」
     "face_threshold": 0.5,
     "transcode_cache_gb": 20,
     "geo_auto_download": True,   # 遇到新的國家 / 地區時自動下載地名包

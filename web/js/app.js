@@ -3,6 +3,7 @@ import { h, icon, get, post, num, emit, on, toast, frozen, pageHead, emptyBox } 
 import { MediaGrid, filterBar } from './grid.js';
 import { openViewer } from './viewer.js';
 import { selectMode } from './select.js';
+import { memoryStrip, memoriesView } from './memories.js';
 import { peopleView, personView, looseView } from './people.js';
 import { categoriesView, categoryView } from './categories.js';
 import { placesView } from './places.js';
@@ -41,8 +42,13 @@ async function whenView(v) {
   const page = h('div', { class: 'page' },
     frozen(pageHead('時間', sub, selBtn)));
   v.replaceChildren(page);
-  const bar = filterBar({ filters, onChange: (f) => { picking.stop(); grid.setFilters(f); } });
+  const bar = filterBar({ filters, onChange: (f) => {
+    picking.stop(); grid.setFilters(f);
+    strip.el.hidden = !!(f.kind || f.from || f.to || f.cc || f.place?.length || f.persons?.length);      // 篩選時只看結果
+  } });
   page.firstChild.append(bar.el);
+  const strip = memoryStrip(status);
+  page.append(strip.el);
   const grid = new MediaGrid({
     host: page, scroller: v, filters,
     onCount: (n) => {
@@ -57,8 +63,8 @@ async function whenView(v) {
   });
   page.append(selBar);
   const picking = selectMode({ grid, button: selBtn, bar: selBar });
-  await grid.reload();
-  return () => grid.destroy();
+  await Promise.all([strip.draw(), grid.reload()]);
+  return () => { strip.stop(); grid.destroy(); };
 }
 
 // ---------------------------------------------------------------- 路由
@@ -83,7 +89,7 @@ async function route() {
     else if (section === 'tools') c = await toolsView(view, parts.slice(1).join('/'));
     else if (section === 'settings') c = await settingsView(view);
     else if (section === 'connect') { section = 'settings'; c = await connectView(view); }
-    else { section = 'when'; c = await whenView(view); }
+    else { section = 'when'; c = parts[1] === 'today' ? await memoriesView(view, params) : await whenView(view); }
     if (no !== routeNo) { c && c(); return; }
     cleanup = c;
   } catch (e) {

@@ -29,7 +29,7 @@ export function filterParams(fixed = {}, f = {}) {
     place: f.place || fixed.place || [],
     cc: f.cc || '', region: f.cc ? (f.region ?? '') : '',
     cat: fixed.cat || '',
-    batch: fixed.batch || '', bbox: fixed.bbox || '', gps: fixed.gps || '', src: f.src || fixed.src || '',
+    batch: fixed.batch || '', on: fixed.on || '', bbox: fixed.bbox || '', gps: fixed.gps || '', src: f.src || fixed.src || '',
   };
 }
 
@@ -45,8 +45,8 @@ const fetchFirst = (params) => Promise.all([get('/api/days', params), get('/api/
 export const gridSkeleton = () => h('div', { class: 'gskel', 'aria-label': '載入中' }, Array.from({ length: 24 }, () => h('i')));
 
 export class MediaGrid {
-  constructor({ host, scroller, fixed = {}, filters = {}, headers = true, rail = true, onOpen, onCount, empty }) {
-    Object.assign(this, { scroller, fixed, filters, headers, onOpen, onCount, empty });
+  constructor({ host, scroller, fixed = {}, filters = {}, headers = true, rail = true, monthTitle = (y, m) => `${y}年${m}月`, onOpen, onCount, empty }) {
+    Object.assign(this, { scroller, fixed, filters, headers, monthTitle, onOpen, onCount, empty });
     this.days = []; this.total = 0; this.rows = []; this.months = [];
     this.pages = new Map(); this.live = new Map(); this.gen = 0;
     this.grid = h('div', { class: 'vgrid', style: { height: 'auto' } }, gridSkeleton());
@@ -238,7 +238,7 @@ export class MediaGrid {
     if (r.t === 'm') {
       const [y, m] = splitMonth(r.m.ym);
       el = h('div', { class: 'vmonth', style: { top: `${r.y}px`, height: `${r.h}px` } },
-        h('b', {}, `${y}年${m}月`), h('i'), h('span', {}, `${num(r.m.count)} 個`));
+        h('b', {}, this.monthTitle(y, m)), h('i'), h('span', {}, `${num(r.m.count)} 個`));
     } else if (r.t === 'h') {
       el = h('div', { class: 'vhead', style: { top: `${r.y + 8}px` } }, h('b', {}, fmtDay(r.day)), h('span', {}, r.n > 1 ? `${num(r.n)} 個` : ''),
         h('button', { class: 'dayall', dataset: { start: r.start, n: r.n } }, '選取整天'));

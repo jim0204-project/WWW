@@ -34,6 +34,7 @@ NAMES = {
     "sea": "海邊湖泊", "mountain": "山林風景", "sky": "天空夕陽", "building": "建築街景", "vehicle": "交通工具",
     "product": "商品衣物", "toy": "玩具公仔", "art": "插畫梗圖", "map": "地圖圖表", "sport": "運動表演",
 }
+NOT_MEMORY = ("screenshot", "receipt", "document", "card", "note", "code")      # 不算回憶，「歷史上的今天」不顯示
 PRIORITY = ("screenshot", "receipt", "document")        # 有就顯示，不受最低張數限制
 
 _MEAN = np.array([0.48145466, 0.4578275, 0.40821073], np.float32)

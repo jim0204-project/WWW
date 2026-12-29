@@ -1,12 +1,14 @@
 """FastAPI 網頁伺服器與 API。"""
 from __future__ import annotations
 
+import calendar
 import logging
 import os
 import re
 import string
 import threading
 from contextlib import contextmanager, suppress
+from datetime import date
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -127,6 +129,14 @@ def build_where(p) -> tuple[str, list]:
         add("m.taken_at >= ?", p["from"][:10] + " 00:00:00")
     if p.get("to"):
         add("m.taken_at <= ?", p["to"][:10] + " 23:59:59")
+    if p.get("on"):                         # 歷史上的今天：這一天以前各年份的同月同日
+        try:
+            day = date.fromisoformat(p["on"])
+        except ValueError as e:
+            raise HTTPException(400, "日期格式不對") from e
+        same = [day.day] + ([29] if (day.month, day.day) == (2, 28) and not calendar.isleap(day.year) else [])      # 平年的 2/28 一起顯示 2/29
+        add(f"m.month=? AND m.day IN ({db.marks(same)}) AND m.year < ?", day.month, *same, day.year)
+        add(f"{dates.DAY_SURE} AND COALESCE(m.category, '') NOT IN ({db.marks(categories.NOT_MEMORY)})", *categories.NOT_MEMORY)
     persons = ints("persons")
     for who in [persons] if persons and p.get("pmode") == "any" else [[x] for x in persons]:      # 任一人，或每個人都要有
         add(f"m.id IN (SELECT media_id FROM faces WHERE person_id IN ({db.marks(who)}))", *who)
@@ -208,7 +218,8 @@ def status():
                      "geo": geocoder.ready, "ffmpeg": bool(FFMPEG)},
         "settings": {"faces_enabled": bool(cfg.get("faces_enabled")),
                      "rescan_minutes": cfg.get("rescan_minutes"),
-                     "geo_auto_download": bool(cfg.get("geo_auto_download"))},
+                     "geo_auto_download": bool(cfg.get("geo_auto_download")),
+                     "memories": bool(cfg.get("memories"))},
         "geo_packs": geocoder.installed(),
     }
 
@@ -218,6 +229,7 @@ class SettingsIn(BaseModel):
     faces_enabled: bool | None = None
     rescan_minutes: int | None = None
     geo_auto_download: bool | None = None
+    memories: bool | None = None
 
 
 def _clean_folder(path: str, own: str = "不能選擇本程式自己的資料夾") -> str:
@@ -415,6 +427,17 @@ def days(request: Request):
     where, args = build_where(request.query_params)
     rows = db.q(f"SELECT substr(m.taken_at,1,10) d, COUNT(*) n FROM media m{where} GROUP BY d ORDER BY d DESC", args)
     return {"days": [[r["d"], r["n"]] for r in rows], "total": sum(r["n"] for r in rows)}
+
+
+@app.get("/api/memories")
+def memories(on: str):
+    """歷史上的今天：每個年份的張數與一張代表照（優先挑有命名人物的照片）。"""
+    where, args = build_where({"on": on})
+    years: dict[int, dict] = {}
+    for r in db.q("SELECT m.id, m.year y, (SELECT COUNT(*) FROM faces f JOIN persons p ON p.id=f.person_id WHERE f.media_id=m.id AND p.name != '') n "
+                  f"FROM media m{where} ORDER BY y DESC, m.kind, n DESC, m.id", args):
+        years.setdefault(r["y"], {"year": r["y"], "count": 0, "cover": r["id"]})["count"] += 1
+    return {"years": list(years.values())}
 
 
 @app.get("/api/media")
