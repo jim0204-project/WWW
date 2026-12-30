@@ -107,7 +107,7 @@ def main() -> int:
     if "--revive" in sys.argv:
         log.warning("定時檢查發現程式沒有在執行，已自動啟動")
 
-    from www import backup, db, publish, remote
+    from www import backup, db, publish, remote, syncer
     from www.config import cfg, use_lib
     from www.scanner import scanners
     from www.server import serve_forever
@@ -150,6 +150,7 @@ def main() -> int:
         if cfg.get("autostart"):                               # 每次啟動都重建，被刪掉或程式搬了位置也會恢復
             threading.Thread(target=remote.set_autostart, args=(True,), daemon=True, name="autostart").start()
     threading.Thread(target=backup.loop, daemon=True, name="backup").start()
+    threading.Thread(target=syncer.auto_loop, daemon=True, name="sync-auto").start()
 
     def shutdown() -> None:
         log.info("結束中…")

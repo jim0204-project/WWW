@@ -1,5 +1,5 @@
 // 工具 → 同步備份：比對來源（A）與備份（B），列出差異，勾選或一次全部同步
-import { h, icon, get, post, num, fmtBytes, fmtStamp, toast, attempt, confirmDialog, emit, libId, progress } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, fmtStamp, toast, attempt, confirmDialog, emit, libId, progress, setRow, switchBox } from './ui.js';
 import { browseBtn } from './libraries.js';
 
 const TYPES = [
@@ -17,15 +17,31 @@ export async function syncTab(body) {
   const src = h('input', { class: 'input', value: info.src || info.saved_src, placeholder: '例如 D:\\照片', spellcheck: 'false', 'aria-label': '來源資料夾 A' });
   const dst = h('input', { class: 'input', value: info.dst || info.saved_dst, placeholder: '例如 E:\\照片備份', spellcheck: 'false', 'aria-label': '備份資料夾 B' });
   const go = h('button', { class: 'btn blue', html: `${icon('search')}開始比對`, onclick: () => compare() });
-  const out = h('div', { style: { marginTop: '14px' } });
+  const out = h('div', { style: { marginTop: '14px' } }), autoBox = h('div');
   body.replaceChildren(
     h('div', { class: 'card' },
       h('h2', {}, '同步備份'),
       h('p', { class: 'sub', style: { marginTop: 0 } }, '比對兩個資料夾（含子資料夾）裡的照片影片，列出有差異的檔案，再決定要同步哪些。不會刪除任何檔案。'),
       h('div', { class: 'syncpair' }, h('b', { class: 'ab a' }, 'A'), h('span', { class: 'lbl' }, '來源'), src, browseBtn(src, '選擇來源資料夾 A'),
         h('b', { class: 'ab b' }, 'B'), h('span', { class: 'lbl' }, '備份'), dst, browseBtn(dst, '選擇備份資料夾 B')),
-      h('div', { class: 'row', style: { marginTop: '12px' } }, go)),
+      h('div', { class: 'row', style: { marginTop: '12px' } }, go),
+      autoBox),
     out);
+
+  function drawAuto() {
+    const a = info.auto;
+    const text = ['每小時把 A 新增或更動的檔案複製到 B。不會刪除 B 的檔案，在 A 刪掉的照片會留在 B。',
+      a.on ? `目前：${a.src} → ${a.dst}` : '',
+      a.on && a.at ? `上次 ${when(a.at)}：${a.copied ? `同步了 ${num(a.copied)} 個檔案` : a.note ? '沒有同步' : '沒有需要同步的檔案'}${a.note ? `（${a.note}）` : ''}` : ''];
+    autoBox.replaceChildren(setRow('自動同步', text.filter(Boolean).flatMap((t, i) => (i ? [h('br'), h('span', { style: { wordBreak: 'break-all' } }, t)] : [t])),
+      switchBox(a.on, async (enabled) => {
+        await attempt(async () => {
+          info.auto = await post('/api/sync/auto', { enabled, src: src.value, dst: dst.value });
+          toast(enabled ? '已打開自動同步' : '已關閉自動同步', 'ok');
+        });
+        drawAuto();
+      }, '自動同步')));
+  }
 
   const compare = () => attempt(async () => {
     await post('/api/sync/compare', { src: src.value, dst: dst.value });
@@ -38,6 +54,7 @@ export async function syncTab(body) {
     if (!alive) return;
     try { info = await get('/api/sync'); } catch { timer = setTimeout(poll, 2000); return; }
     if (!alive) return;
+    drawAuto();
     const running = info.phase !== 'idle';
     go.disabled = running;
     if (running) { drawProgress(); timer = setTimeout(poll, 700); }

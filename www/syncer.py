@@ -7,6 +7,8 @@
   renamed  內容相同但位置 / 檔名不同 → 需要時可以把備份裡的檔案改成和來源一致
 
 原則：絕不刪除任何檔案；先寫入暫存檔、完整寫完才換成正式檔名；執行前會再確認檔案沒有變動。
+
+自動同步：打開後每小時比對一次，只做 A → B（missing、changed、renamed）；extra 一律留給使用者決定。
 """
 from __future__ import annotations
 
@@ -17,7 +19,7 @@ import shutil
 import threading
 import time
 
-from .config import SKIP_DIRS, cfg, current_lib
+from .config import SKIP_DIRS, cfg, current_lib, use_lib
 from .libs import inside
 from .scanner import media_kind, scanners
 
@@ -28,6 +30,9 @@ PART = ".www_part"
 TYPES = ("missing", "changed", "extra", "renamed")
 FULL_HASH_MAX = 16 << 20
 CHUNK = 4 << 20
+AUTO_EVERY = 3600
+AUTO_FRESH = 600                 # 剛放進來的檔案可能還沒寫完，下次再複製
+AUTO_CHANGED_MAX = 300           # 一次有這麼多檔案內容變了不尋常，交給使用者確認
 
 _start_lock = threading.Lock()
 
@@ -87,6 +92,8 @@ class SyncJob:
         self.warnings: list[str] = []
         self.state = {"phase": "idle", "message": "", "done": 0, "total": 0, "bytes": 0, "bytes_total": 0,
                       "error": None, "summary": None, "compared_at": None}
+        self.auto: dict = {}                              # 上次自動同步的結果
+        self.by_auto = False
         self._cancel = threading.Event()
 
     @property
@@ -111,8 +118,9 @@ class SyncJob:
                 "failed": failed, "warnings": self.warnings[:50], "warning_count": len(self.warnings), **self.state}
 
     # ------------------------------------------------------------ 比對
-    def compare(self, src: str, dst: str) -> None:
+    def compare(self, src: str, dst: str, auto: bool = False) -> None:
         self.token = int(time.time() * 1000)
+        self.by_auto = auto
         self.src, self.dst = src, dst
         self.items, self.same, self.warnings = [], 0, []
         self._cancel.clear()
@@ -376,3 +384,85 @@ def start_run(token: int, ids: list[int] | None, types: list[str] | None) -> int
             raise RuntimeError("沒有需要同步的檔案")
         j.run(todo)
         return len(todo)
+
+
+# ---------------------------------------------------------------- 自動同步
+def auto_info() -> dict:
+    pair = (cfg.library(current_lib()) or {}).get("sync_auto") or {}
+    return {"on": bool(pair), "src": pair.get("src", ""), "dst": pair.get("dst", ""), **job().auto}
+
+
+def set_auto(enabled: bool, src: str, dst: str) -> None:
+    """記住打開當時的兩個資料夾；之後手動比對別的資料夾不會影響自動同步。"""
+    pair = None
+    if enabled:
+        src, dst = check_pair(src, dst)
+        pair = {"src": src, "dst": dst}
+    cfg.set_library(current_lib(), sync_auto=pair)
+    job().auto = {}
+
+
+def _wait(j: SyncJob) -> None:
+    while j.running:
+        time.sleep(0.5)
+    if j.state["error"]:
+        raise RuntimeError(j.state["error"])
+
+
+def _fresh(path: str) -> bool:
+    try:
+        return time.time() - os.stat(path).st_ctime < AUTO_FRESH
+    except OSError:
+        return True
+
+
+def auto_once() -> bool:
+    """對目前的使用者自動同步一次；現在不適合執行就回傳 False，稍後再試。"""
+    pair = (cfg.library(current_lib()) or {}).get("sync_auto")
+    if not pair:
+        return False
+    j = job()
+    note = ""
+    ok = failed = 0
+    try:
+        src, dst = check_pair(pair["src"], pair["dst"])
+        with _start_lock:
+            looking = not j.by_auto and time.time() - (j.state["compared_at"] or 0) < 1800
+            if j.running or any_copying() or looking:            # 使用者正在看手動比對的結果，不要換掉
+                return False
+            j.compare(src, dst, auto=True)
+        _wait(j)
+        todo = [i for i in j.items if i["type"] in ("missing", "changed", "renamed") and not i.get("dst_newer")
+                and not _fresh(os.path.join(src, i["path"]))]
+        if sum(i["type"] == "changed" for i in todo) > AUTO_CHANGED_MAX:
+            todo = [i for i in todo if i["type"] != "changed"]
+            note = "有很多檔案的內容變了，為了安全沒有自動更新，請按「開始比對」確認"
+        if todo:
+            start_run(j.token, [i["n"] for i in todo], None)
+            _wait(j)
+            ok, failed = j.state["summary"]["ok"], j.state["summary"]["failed"]
+            if failed:
+                note = f"{failed} 個檔案沒有成功，下次會再試"
+    except (ValueError, RuntimeError) as e:                       # 例如備份硬碟沒有接上
+        note = str(e)
+    j.auto = {"at": time.time(), "copied": ok, "note": note}
+    if note:
+        log.warning("自動同步：%s", note)
+    return True
+
+
+def auto_loop() -> None:
+    time.sleep(180)
+    last: dict[int, float] = {}
+    while True:
+        for lib in cfg.libraries():
+            if time.time() - last.get(lib["id"], 0) < AUTO_EVERY:
+                continue
+            try:
+                with use_lib(lib["id"]):
+                    if auto_once():
+                        last[lib["id"]] = time.time()
+            except Exception:  # noqa: BLE001
+                last[lib["id"]] = time.time()
+                log.exception("自動同步失敗")
+        time.sleep(60)

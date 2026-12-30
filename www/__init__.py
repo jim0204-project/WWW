@@ -1,3 +1,3 @@
 """時地人 WWW — When, Where, Who 照片影片管理。"""
 
-__version__ = "1.11.2"
+__version__ = "1.12.0"

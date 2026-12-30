@@ -957,7 +957,20 @@ class SyncRunIn(BaseModel):
 def sync_info():
     lib = cfg.library(current_lib()) or {}
     return {**syncer.job().info(), "saved_src": lib.get("sync_src") or lib.get("photo_dir") or "",
-            "saved_dst": lib.get("sync_dst") or ""}
+            "saved_dst": lib.get("sync_dst") or "", "auto": syncer.auto_info()}
+
+
+class SyncAutoIn(BaseModel):
+    enabled: bool
+    src: str = ""
+    dst: str = ""
+
+
+@app.post("/api/sync/auto")
+def sync_auto(body: SyncAutoIn):
+    with refuse():
+        syncer.set_auto(body.enabled, body.src, body.dst)
+    return syncer.auto_info()
 
 
 @app.post("/api/sync/compare")
