@@ -181,24 +181,31 @@ def _ext(name: str) -> str:
 
 def _synced() -> list[tuple[datetime, str, int]]:
     """「iCloud 照片」同步資料夾（iCloud for Windows）裡，每個檔案的建立時間就是手機「照片」顯示的時間。
-    檔名、大小都相同的就是同一個檔案。只看目錄資訊，不開檔案（開了會從 iCloud 下載）。"""
+    檔名、大小都相同的就是同一個檔案。只看目錄資訊，不開檔案（開了會從 iCloud 下載）。
+    在手機上裁切、套濾鏡過的例外：建立時間是編輯的時間，這種檔案的修改時間會和建立時間相同。"""
     todo = db.q("SELECT id, name, size, mtime, taken_at, taken_src FROM media "
                 f"WHERE taken_src IN {GUESSED} OR taken_src='made'")
     dirs = _sync_dirs() if todo else []
     if not dirs:
         return []
     seen: dict[tuple[str, int], list[float]] = {}
+    edited: set[float] = set()                            # 可能是編輯時間，不能拿來當「已核對」
     for d in dirs:
         try:
             stamp = d.stat().st_mtime
             if _sync_cache.get(str(d), (None,))[0] != stamp:
                 found: dict[tuple[str, int], list[float]] = {}
+                late: set[float] = set()
                 with os.scandir(d) as it:
                     for e in it:
                         if e.is_file(follow_symlinks=False):
                             st = e.stat(follow_symlinks=False)
-                            found.setdefault((_COPY.sub("", e.name).lower(), st.st_size), []).append(getattr(st, "st_birthtime", st.st_ctime))
-                _sync_cache[str(d)] = (stamp, found)
+                            born = getattr(st, "st_birthtime", st.st_ctime)
+                            found.setdefault((_COPY.sub("", e.name).lower(), st.st_size), []).append(born)
+                            if abs(st.st_mtime - born) <= 2:
+                                late.add(born)
+                _sync_cache[str(d)] = (stamp, found, late)
+            edited |= _sync_cache[str(d)][2]
             for k, v in _sync_cache[str(d)][1].items():
                 seen.setdefault(k, []).extend(v)
         except OSError:
@@ -216,7 +223,7 @@ def _synced() -> list[tuple[datetime, str, int]]:
             k = (_ext(r["name"]), r["size"])
             v = by_size.get(k) if k not in taken else None
             gap = datetime.fromisoformat(r["taken_at"]).timestamp() - min(v) if v else 0
-            if v and not (gap > 86400 or abs(gap) < 120):    # 比現在的日期早才有用；一樣的標成已核對
+            if v and not (gap > 86400 or abs(gap) < 120 and not edited.intersection(v)):    # 比現在的日期早才有用；一樣的標成已核對
                 continue
         if not v or max(v) - min(v) > 60 or min(v) > r["mtime"] + 86400:     # 找不到、同名同大小卻不同時間、比下載時間還晚 → 不用
             continue
