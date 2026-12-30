@@ -109,6 +109,10 @@ def refuse():
 
 
 # ---------------------------------------------------------------- 篩選條件 → SQL
+def _like(text: str) -> str:
+    return re.sub(r"([\\%_])", r"\\\1", text)
+
+
 def build_where(p) -> tuple[str, list]:
     w: list[str] = []
     a: list = []
@@ -168,8 +172,12 @@ def build_where(p) -> tuple[str, list]:
         add(f"m.taken_src IN {dates.AUTO}")
     if p.get("batch"):                      # 同一分鐘整批存檔、沒有拍攝時間的
         add(f"m.taken_at BETWEEN ? AND ? AND m.taken_src IN {dates.GUESSED}", p["batch"][:16], p["batch"][:16] + ":99")
+    if folder := (p.get("folder") or "").strip("/"):              # 別的地方也存了一份的，以任一份的位置為準
+        cond = "path NOT LIKE '%/%'" if folder == "." else "path LIKE ? ESCAPE '\\'"
+        args = [] if folder == "." else [_like(folder) + "/%"] * 2
+        add(f"(m.{cond} OR m.id IN (SELECT twin_of FROM media WHERE {cond}))", *args)
     if q := (p.get("q") or "").strip():
-        like = "%" + re.sub(r"([\\%_])", r"\\\1", q) + "%"
+        like = f"%{_like(q)}%"
         add("(m.path LIKE ? ESCAPE '\\' OR m.id IN (SELECT twin_of FROM media WHERE path LIKE ? ESCAPE '\\'))", like, like)
     return " WHERE " + " AND ".join(w), a
 
@@ -453,6 +461,22 @@ def media_list(request: Request, offset: int = 0, limit: int = 240):
     rows = db.q(f"SELECT m.id, m.kind, m.taken_at, m.width, m.height, m.duration, m.name, m.size FROM media m{where} "
                 "ORDER BY m.taken_at DESC, m.id DESC LIMIT ? OFFSET ?", args + [limit, max(0, offset)])
     return {"offset": offset, "items": [list(r) for r in rows]}
+
+
+@app.get("/api/folders")
+def folder_list(request: Request):
+    """照片資料夾裡的每個子資料夾與張數（含下層）；「.」是放在最外層的檔案。"""
+    where, args = build_where(request.query_params)
+    shown = set(db.col(f"SELECT m.id FROM media m{where}", args))
+    found: dict[str, set[int]] = {}
+    for r in db.q("SELECT path, COALESCE(twin_of, id) i FROM media"):
+        if r["i"] in shown:
+            parts = r["path"].split("/")[:-1]
+            for n in range(1, len(parts) + 1):
+                found.setdefault("/".join(parts[:n]), set()).add(r["i"])
+            if not parts:
+                found.setdefault(".", set()).add(r["i"])
+    return {"folders": [[k, len(v)] for k, v in sorted(found.items())]}
 
 
 @app.get("/api/media/ids")

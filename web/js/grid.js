@@ -28,7 +28,7 @@ export function filterParams(fixed = {}, f = {}) {
     persons, pmode: persons.length > 1 ? (f.pmode || 'all') : '',
     place: f.place || fixed.place || [],
     cc: f.cc || '', region: f.cc ? (f.region ?? '') : '',
-    cat: fixed.cat || '',
+    cat: fixed.cat || '', folder: f.folder || '',
     batch: fixed.batch || '', on: fixed.on || '', bbox: fixed.bbox || '', gps: fixed.gps || '', src: f.src || fixed.src || '',
   };
 }
@@ -361,10 +361,30 @@ export function filterBar({ filters, onChange, hide = [], fixed = {} }) {
       () => set({ cc: '', region: '', place: [], _place: '' }));
     pill('persons', 'orange', 'users', filters._persons || '人物', !!(filters.persons || []).length, () => pickPersons(filters, set),
       () => set({ persons: [], _persons: '' }));
+    pill('folder', 'blue', 'folder', filters.folder ? folderName(filters.folder) : '資料夾', !!filters.folder, () => pickFolderFilter(filters, fixed, set),
+      () => set({ folder: '' }));
     el.append(countEl);
   }
   draw();
   return { el, setCount: (n) => { countEl.textContent = n == null ? '' : `共 ${num(n)} 個項目`; } };
+}
+
+const folderName = (p) => (p === '.' ? '最外層' : p.replaceAll('/', ' › '));
+
+async function pickFolderFilter(filters, fixed, set) {
+  const { folders } = await get('/api/folders', filterParams(fixed, { ...filters, folder: '' }));
+  const pill = ([p, n], label) => h('button', { class: `pill ${filters.folder === p ? 'on c-blue' : ''}`, onclick: () => { dlg.close(); set({ folder: p }); } },
+    label, h('small', { style: { opacity: .7 } }, num(n)));
+  const top = folders.filter(([p]) => !p.includes('/'));
+  const dlg = modal({
+    title: '依資料夾篩選', wide: true,
+    body: h('div', {}, top.map((t) => {
+      const sub = folders.filter(([p]) => p.startsWith(`${t[0]}/`));
+      return h('div', {}, h('div', { class: 'sec-title' }, folderName(t[0]), h('i')),
+        h('div', { class: 'row' }, pill(t, sub.length ? '全部' : '查看'), sub.map((s) => pill(s, folderName(s[0].slice(t[0].length + 1))))));
+    })),
+    actions: [{ label: '清除', onclick: () => set({ folder: '' }) }],
+  });
 }
 
 async function pickDate(filters, fixed, set) {
