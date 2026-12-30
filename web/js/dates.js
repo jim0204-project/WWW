@@ -60,7 +60,7 @@ function icloudCard(alive, changed) {
     out.replaceChildren(
       d.error ? h('p', { class: 'warnline' }, d.error) : null,
       d.warnings.map((w) => h('p', { class: 'warnline' }, w)),
-      s ? h('p', { class: 'sub' }, `匯出檔有 ${num(s.files)} 個照片影片。你有 ${num(s.guessed)} 個檔案沒有拍攝時間，其中 ${num(s.same)} 個在匯出檔裡找到相同的，${num(s.missing)} 個沒有找到${s.vague ? `，${num(s.vague)} 個因為同名而分不清日期` : ''}。`) : null,
+      s ? h('p', { class: 'sub' }, `匯出檔有 ${num(s.files)} 個照片影片。你有 ${num(s.guessed)} 個檔案沒有拍攝時間，其中 ${num(s.same)} 個在匯出檔裡找到相同的，${num(s.missing)} 個沒有找到${s.vague ? `，${num(s.vague)} 個因為同名而分不清日期` : ''}。${s.late ? `另有 ${num(s.late)} 個在 iCloud 記的是後來匯入的時間，不比現在的日期準，保持不變。` : ''}`) : null,
       s?.bad ? h('p', { class: 'warnline' }, `清單裡有 ${num(s.bad)} 筆日期看不懂，已略過。例如：${s.bad_sample || '（空白）'}`) : null,
       s && !d.items.length ? h('b', {}, '沒有需要修正的日期。') : null,
       d.items.length ? fixList({ items: d.items, off, hint: '會改成 iCloud 記錄的日期。', apply: '/api/icloud/apply', done: changed }) : null);

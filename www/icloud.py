@@ -1,11 +1,16 @@
 """從 Apple「資料與隱私權」的 iCloud 照片匯出檔取回日期。
 
-匯出檔附的 Photo Details.csv 記有每張照片在 iCloud 裡的日期。用「檔案內容相同」（大小＋CRC32）對到照片庫裡的檔案，
-檔名不同也沒關係；只處理檔案裡沒有拍攝時間的。可以直接讀 ZIP，不必先解壓縮。只比對、不改動任何檔案。
+匯出檔附的 Photo Details.csv 記有每張照片在 iCloud 裡的日期和檔案指紋（fileChecksum）。照片庫的檔案算出一樣的指紋，就是同一個檔案，
+檔名不同也沒關係；清單沒有指紋時，改用大小＋CRC32 對到匯出的檔案，再用檔名查日期。只處理檔案裡沒有拍攝時間的。
+可以直接讀 ZIP，不必先解壓縮。只比對、不改動任何檔案。
+
+iCloud 的日期不一定是拍攝時間：以前整批匯入 iCloud 的舊照片，記的是匯入那天。所以比檔案原本的時間還晚的一律不用。
 """
 from __future__ import annotations
 
+import base64
 import csv
+import hashlib
 import io
 import logging
 import os
@@ -23,6 +28,7 @@ from .scanner import media_kind
 
 log = logging.getLogger("www.icloud")
 
+_SALT = b"com.apple.XattrObjectSalt\0com.apple.DataObjectSalt\0"       # Apple 算檔案指紋時加在內容前面的字串
 _MON = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
 _TIME = r"(\d{1,2}):(\d{2})(?::(\d{2}))?"
 _EN = re.compile(r"([A-Za-z]{3})[a-z]*\.? (\d{1,2}),? ?(\d{4}),?(?: at)? " + _TIME)
@@ -57,6 +63,14 @@ def parse_date(text: str) -> datetime | None:
         return t.astimezone().replace(tzinfo=None)
     except (ValueError, OverflowError, OSError):
         return None
+
+
+def _useful(t: datetime, r) -> bool:
+    """iCloud 的日期比較可信嗎？檔案在原本的時間就已經存在，更晚的是後來匯入 iCloud 的時間；剛好 00:00 的只有日期、沒有時間。"""
+    now = datetime.fromisoformat(r["taken_at"][:19])
+    if r["taken_src"] in ("filename", "mtime") and t > now + timedelta(minutes=2):
+        return False
+    return not (t.date() == now.date() and t.hour == t.minute == 0)
 
 
 class Cancelled(Exception):
@@ -95,6 +109,7 @@ class Job:
         if "imgname" not in head or "originalcreationdate" not in head:
             return 0                                      # 相簿、回憶等其他清單
         n, d = head.index("imgname"), head.index("originalcreationdate")
+        k = head.index("filechecksum") if "filechecksum" in head else None
         got = 0
         for r in rows:
             if len(r) <= max(n, d) or not r[n].strip():
@@ -109,6 +124,9 @@ class Job:
             got += 1
             self.near.setdefault((where, name), set()).add(t)
             self.any.setdefault(name, set()).add(t)
+            if k is not None and len(r) > k and r[k].strip():
+                fp = r[k].strip()
+                self.prints[fp] = min(t, self.prints.get(fp, t))       # 同一張在 iCloud 有好幾份：用最早的
         return got
 
     def _zip(self, zf: zipfile.ZipFile, label: str, depth: int = 0) -> None:
@@ -132,6 +150,9 @@ class Job:
                 if i.compress_type == zipfile.ZIP_STORED and depth < 2:
                     with zf.open(i) as f, zipfile.ZipFile(f) as inner:
                         self._zip(inner, f"{label}|{name}", depth + 1)
+                elif i.file_size < 50 << 20 and depth < 2:
+                    with zipfile.ZipFile(io.BytesIO(zf.read(i))) as inner:
+                        self._zip(inner, f"{label}|{name}", depth + 1)
                 else:
                     self._warn(f"「{label}」裡面還有壓縮檔「{base}」，請先把外層解壓縮")
             elif media_kind(base) is not None:
@@ -140,6 +161,7 @@ class Job:
     def _read(self, root: str) -> None:
         self.near: dict[tuple[str, str], set] = {}
         self.any: dict[str, set] = {}
+        self.prints: dict[str, datetime] = {}
         self.files: list[tuple] = []
         self.csvs = self.bad = 0
         self.bad_sample = ""
@@ -167,16 +189,18 @@ class Job:
                     self._warn(f"無法讀取「{fn}」：{e}")
                 self.state["done"] = len(self.files)
 
-    def _crc(self, path: str) -> int | None:
-        c = 0
+    def _sum(self, path: str) -> tuple[int, str] | None:
+        """(CRC32, Apple 的檔案指紋)"""
+        c, sha = 0, hashlib.sha1(_SALT)
         try:
             with open(path, "rb") as f:
                 while b := f.read(1 << 20):
                     self._check()
                     c = zlib.crc32(b, c)
+                    sha.update(b)
         except OSError:
             return None
-        return c
+        return c, base64.b64encode(b"\x01" + sha.digest()).decode()
 
     # ------------------------------------------------------------ 比對
     def _date_of(self, where: str, name: str) -> tuple[datetime | None, bool]:
@@ -195,25 +219,31 @@ class Job:
             raise ValueError("找不到記有日期的清單（Photo Details.csv）。" + (
                 f"清單裡的日期格式看不懂，例如：{self.bad_sample}" if self.bad else "請確認選的是 iCloud 照片匯出檔所在的資料夾"))
         want: dict[int, list] = {}
-        for r in db.q(f"SELECT id, path, name, size, taken_at FROM media WHERE taken_src IN {dates.GUESSED}"):
+        for r in db.q(f"SELECT id, path, name, size, taken_at, taken_src FROM media WHERE taken_src IN {dates.GUESSED}"):
             want.setdefault(r["size"], []).append(r)
         cand = [f for f in self.files if f[2] in want]
         self.state.update(phase="match", message="比對照片", done=0, total=len(cand))
-        crcs: dict[int, int | None] = {}
+        sums: dict[int, tuple[int, str] | None] = {}
         best: dict[int, datetime] = {}
         same: set[int] = set()
         vague: set[int] = set()
         for k, (where, name, size, crc, full) in enumerate(cand):
             self._check()
             self.state["done"] = k
-            crc = self._crc(full) if crc is None else crc
-            if crc is None:
-                continue
-            t = unclear = None
             for r in want[size]:
-                if r["id"] not in crcs:
-                    crcs[r["id"]] = self._crc(os.path.join(photo_dir, r["path"]))
-                if crcs[r["id"]] != crc:
+                if r["id"] not in sums:
+                    s = sums[r["id"]] = self._sum(os.path.join(photo_dir, r["path"]))
+                    if s and s[1] in self.prints:
+                        same.add(r["id"])
+                        best[r["id"]] = self.prints[s[1]]
+            left = [r for r in want[size] if sums[r["id"]] and r["id"] not in best]
+            if self.prints or not left:
+                continue
+            if crc is None:
+                crc = (self._sum(full) or (None,))[0]
+            t = unclear = None
+            for r in left:
+                if sums[r["id"]][0] != crc:
                     continue
                 if t is None and unclear is None:
                     t, unclear = self._date_of(where, name)
@@ -223,12 +253,13 @@ class Job:
                 if t and (r["id"] not in best or t < best[r["id"]]):
                     best[r["id"]] = t                     # 同一張在 iCloud 有好幾份：用最早的
         rows = {r["id"]: r for v in want.values() for r in v}
+        late = {i for i, t in best.items() if not _useful(t, rows[i])}
         self.items = [{"id": i, "name": rows[i]["name"], "now": rows[i]["taken_at"],
                        "to": t.strftime("%Y-%m-%d %H:%M:%S"),
-                       "later": t.strftime("%Y-%m-%d") > rows[i]["taken_at"][:10]} for i, t in best.items()]
+                       "later": t.strftime("%Y-%m-%d") > rows[i]["taken_at"][:10]} for i, t in best.items() if i not in late]
         self.items.sort(key=lambda x: (x["later"], x["to"]))
         self.state["summary"] = {"files": len(self.files), "dates": len(self.near), "bad": self.bad,
-                                 "bad_sample": self.bad_sample, "guessed": len(rows), "same": len(same),
+                                 "bad_sample": self.bad_sample, "guessed": len(rows), "same": len(same), "late": len(late),
                                  "vague": len(vague - set(best)), "missing": len(rows) - len(same)}
 
     def start(self, path: str) -> None:
@@ -261,7 +292,7 @@ class Job:
                 log.exception("iCloud 匯出檔比對失敗")
                 self.state["error"] = f"比對失敗：{e}"
             finally:
-                self.near = self.any = {}
+                self.near = self.any = self.prints = {}
                 self.files = []
                 self.state.update(phase="idle", message="")
 
