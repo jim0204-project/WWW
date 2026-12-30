@@ -1,4 +1,4 @@
-// 工具 → 同步備份：比對來源（A）與備份（B），列出差異，勾選或一次全部同步
+// 工具 → 備份照片：每天定時把來源（A）備份到備份（B）；也可以手動比對兩邊，勾選要處理的差異
 import { h, icon, get, post, num, fmtBytes, fmtStamp, toast, attempt, confirmDialog, emit, libId, progress, setRow, switchBox } from './ui.js';
 import { browseBtn } from './libraries.js';
 
@@ -12,48 +12,50 @@ const PAGE = 100;
 const when = (t) => fmtStamp(t, true);
 
 export async function syncTab(body) {
-  let alive = true, timer = 0, info = await get('/api/sync'), type = null, wasRunning = false, listNo = 0;
+  let alive = true, timer = 0, info = await get('/api/sync'), type = null, wasRunning = false, listNo = 0, timeTimer = 0;
   const sel = new Map();                       // 編號 → 大小
-  const src = h('input', { class: 'input', value: info.src || info.saved_src, placeholder: '例如 D:\\照片', spellcheck: 'false', 'aria-label': '來源資料夾 A' });
-  const dst = h('input', { class: 'input', value: info.dst || info.saved_dst, placeholder: '例如 E:\\照片備份', spellcheck: 'false', 'aria-label': '備份資料夾 B' });
+  const src = h('input', { class: 'input', value: info.auto.src || info.src || info.saved_src, placeholder: '例如 D:\\照片', spellcheck: 'false', 'aria-label': '來源資料夾 A' });
+  const dst = h('input', { class: 'input', value: info.auto.dst || info.dst || info.saved_dst, placeholder: '例如 E:\\照片備份', spellcheck: 'false', 'aria-label': '備份資料夾 B' });
   const go = h('button', { class: 'btn blue', html: `${icon('search')}開始比對`, onclick: () => compare() });
   const out = h('div', { style: { marginTop: '14px' } }), autoBox = h('div');
   body.replaceChildren(
     h('div', { class: 'card' },
-      h('h2', {}, '同步備份'),
-      h('p', { class: 'sub', style: { marginTop: 0 } }, '比對兩個資料夾（含子資料夾）裡的照片影片，列出有差異的檔案，再決定要同步哪些。不會刪除任何檔案。'),
+      h('h2', {}, '備份照片'),
+      h('p', { class: 'sub', style: { marginTop: 0 } }, '把來源 A（含子資料夾）裡的照片影片，每天定時原封不動備份到 B。'),
       h('div', { class: 'syncpair' }, h('b', { class: 'ab a' }, 'A'), h('span', { class: 'lbl' }, '來源'), src, browseBtn(src, '選擇來源資料夾 A'),
         h('b', { class: 'ab b' }, 'B'), h('span', { class: 'lbl' }, '備份'), dst, browseBtn(dst, '選擇備份資料夾 B')),
-      h('div', { class: 'row', style: { marginTop: '12px' } }, go),
-      autoBox),
+      autoBox,
+      setRow('手動比對', '列出兩邊有差異的檔案，自己勾選要處理哪些。', go)),
     out);
 
   const setAuto = async (body, msg) => {
     await attempt(async () => { info.auto = await post('/api/sync/auto', body); toast(msg, 'ok'); });
     drawAuto();
   };
+  const runNow = (confirm = 0) => attempt(async () => { info.auto = await post(`/api/sync/auto/run?confirm=${confirm}`); wasRunning = true; poll(); });
   const lines = (t) => t.filter(Boolean).flatMap((x, i) => [i ? h('br') : null, h('span', { style: { wordBreak: 'break-all' } }, x)]).filter(Boolean);
 
   function drawAuto() {
-    const a = info.auto, pair = { src: a.src, dst: a.dst };
-    const did = [a.copied ? `同步了 ${num(a.copied)} 個檔案` : '', a.deleted ? `刪除了 ${num(a.deleted)} 個` : ''].filter(Boolean).join('、');
+    const a = info.auto, busy = a.running || info.phase !== 'idle';
+    if (autoBox.contains(document.activeElement) && document.activeElement.type === 'time') return;      // 正在選時間，不要換掉
+    const did = [a.copied ? `備份了 ${num(a.copied)} 個檔案` : '', a.deleted ? `刪除了 ${num(a.deleted)} 個` : ''].filter(Boolean).join('、');
+    const time = h('input', { class: 'input', type: 'time', value: a.time, style: { width: '130px' }, 'aria-label': '每天備份的時間',
+      onchange: () => { clearTimeout(timeTimer); timeTimer = setTimeout(() => {                 // 手機轉盤與鍵盤每動一下都會觸發，停下來才儲存
+        if (time.value && time.value !== info.auto.time) setAuto({ enabled: true, src: a.src, dst: a.dst, time: time.value }, `改成每天 ${time.value} 備份`); }, 1000); } });
     autoBox.replaceChildren(...[
-      setRow('自動同步', lines(['每小時把 A 新增或更動的檔案複製到 B。',
-        a.on ? `目前：${a.src} → ${a.dst}` : '',
-        a.on && a.at ? `上次 ${when(a.at)}：${did || (a.note || a.hold ? '沒有同步' : '沒有需要同步的檔案')}${a.note ? `（${a.note}）` : ''}` : '']),
-        switchBox(a.on, (on) => setAuto({ enabled: on, src: src.value, dst: dst.value }, on ? '已打開自動同步' : '已關閉自動同步'), '自動同步')),
-      a.on ? setRow('刪除也同步', a.delete ? '在 A 刪掉的照片影片，B 的那份也會移到資源回收筒。一次刪很多時會先問你。' : '關閉時，在 A 刪掉的照片影片會留在 B。',
-        switchBox(a.delete, async (on) => {
-          if (on && !await confirmDialog('刪除也要同步？', `之後在 A 刪掉的檔案，B 的那份也會移到資源回收筒。\n放不下回收筒的大檔案會改放到 B 的 .www_old 資料夾。\n\n原本就只在 B 有的檔案不會動。`, { ok: '打開', cls: 'blue' })) { drawAuto(); return; }
-          await setAuto({ enabled: true, ...pair, delete: on }, on ? '刪除也會同步' : '已關閉，刪除不會同步');
-        }, '刪除也同步')) : null,
-      a.hold ? h('div', { class: 'row' }, h('span', { class: 'badge orange' }, '等你確認'), h('span', { class: 'grow' }, `A 一次少了 ${num(a.hold)} 個檔案，B 的那些還沒有刪除。`),
-        h('button', { class: 'btn danger', onclick: async (e) => {
-          if (!await confirmDialog(`在 B 刪除這 ${num(a.hold)} 個檔案？`, '會移到資源回收筒。如果不是你刪的，請先檢查 A 資料夾。', { ok: '刪除', cls: 'danger' })) return;
-          e.target.disabled = true;
-          await attempt(async () => { info.auto = await post('/api/sync/auto/confirm'); });
-          poll();
-        } }, '在 B 也刪除')) : null].filter(Boolean));
+      setRow('定時備份', lines(['A 新增、更動、搬移、刪除的檔案，B 都會照做，兩邊保持一樣。刪除的會移到資源回收筒，放不下的改放到 B 的 .www_old 資料夾。',
+        a.on && (a.src !== src.value || a.dst !== dst.value) ? `目前備份的是：${a.src} → ${a.dst}（要換成上面的資料夾，請關閉再打開）` : '']),
+        switchBox(a.on, async (on) => {
+          await setAuto({ enabled: on, src: src.value, dst: dst.value, time: a.time }, on ? '已打開定時備份，先備份一次' : '已關閉定時備份');
+          if (on && info.auto.on) runNow();
+        }, '定時備份')),
+      a.on ? setRow('每天備份的時間', '電腦當時沒開，開機後會補做。', time) : null,
+      a.on ? setRow('上次備份', a.at ? `${when(a.at)}　${did || (a.note || a.hold ? '沒有完成' : '沒有新的變動')}${a.note ? `（${a.note}）` : ''}` : '還沒有備份過',
+        h('button', { class: 'btn', disabled: busy, onclick: () => runNow() }, '立即備份')) : null,
+      a.hold ? h('div', { class: 'row' }, h('span', { class: 'badge orange' }, '等你確認'), h('span', { class: 'grow' }, `A 一次更動或少了 ${num(a.hold)} 個檔案，B 的那些還沒有跟著改。`),
+        h('button', { class: 'btn danger', disabled: busy, onclick: async () => {
+          if (await confirmDialog(`B 也照做這 ${num(a.hold)} 個檔案的變動？`, '刪除的會移到資源回收筒，更新前的舊檔會保留在 .www_old 資料夾。\n如果不是你改的，請先檢查 A 資料夾。', { ok: '照做', cls: 'danger' })) runNow(1);
+        } }, '照做')) : null].filter(Boolean));
   }
 
   const compare = () => attempt(async () => {
@@ -68,7 +70,7 @@ export async function syncTab(body) {
     try { info = await get('/api/sync'); } catch { timer = setTimeout(poll, 2000); return; }
     if (!alive) return;
     drawAuto();
-    const running = info.phase !== 'idle';
+    const running = info.phase !== 'idle' || info.auto.running;
     go.disabled = running;
     if (running) { drawProgress(); timer = setTimeout(poll, 700); }
     else {
@@ -81,7 +83,7 @@ export async function syncTab(body) {
   function drawProgress() {
     const copy = info.phase === 'copy';
     const pct = copy && info.bytes_total ? info.bytes / info.bytes_total : info.total ? info.done / info.total : 0;
-    out.replaceChildren(h('div', { class: 'card' }, h('h2', {}, copy ? '同步中…' : '比對中…'),
+    out.replaceChildren(h('div', { class: 'card' }, h('h2', {}, copy ? '備份中…' : '比對中…'),
       h('p', {}, copy ? `${num(info.done)} / ${num(info.total)} 個檔案　${fmtBytes(info.bytes)} / ${fmtBytes(info.bytes_total)}`
         : `${info.message}　${num(info.done)}${info.total ? ` / ${num(info.total)}` : ' 個檔案'}`),
       progress(Math.min(100, pct * 100)),
@@ -91,11 +93,11 @@ export async function syncTab(body) {
 
   function drawResult() {
     const cards = [];
-    if (info.error === '已取消') cards.push(h('div', { class: 'card' }, h('span', { class: 'badge red' }, '已取消'), info.summary ? ' 已完成的檔案會保留，其餘可以再次同步。' : ' 比對沒有完成，請重新開始。'));
+    if (info.error === '已取消') cards.push(h('div', { class: 'card' }, h('span', { class: 'badge red' }, '已取消'), info.summary ? ' 已完成的檔案會保留，其餘可以再備份一次。' : ' 比對沒有完成，請重新開始。'));
     else if (info.error) cards.push(h('div', { class: 'card' }, h('span', { class: 'badge red' }, '注意'), ` ${info.error}`));
     if (info.summary) {
       const s = info.summary;
-      cards.push(h('div', { class: 'card' }, h('h2', {}, '同步結果'), h('p', {}, `已同步 ${num(s.ok)} 個檔案${s.failed ? `，${num(s.failed)} 個失敗（原因列在下方清單）` : ''}。`),
+      cards.push(h('div', { class: 'card' }, h('h2', {}, '備份結果'), h('p', {}, `完成 ${num(s.ok)} 個檔案${s.failed ? `，${num(s.failed)} 個失敗（原因列在下方清單）` : ''}。`),
         s.archived ? h('p', { class: 'sub' }, `被更新的 ${num(s.archived)} 個舊檔保留在：${s.archive_dir}`) : null));
     }
     if (!info.compared_at) { out.replaceChildren(cards); return; }

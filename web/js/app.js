@@ -17,7 +17,7 @@ const NAV = [
   { key: 'where', href: '#/where', label: '地點', en: 'Where', ic: 'pin', c: 'var(--green)' },
   { key: 'who', href: '#/who', label: '人物', en: 'Who', ic: 'users', c: 'var(--orange)' },
   { key: 'category', href: '#/category', label: '分類', en: '截圖・發票・文件…', ic: 'tag', c: '#7C8CF8' },
-  { key: 'tools', href: '#/tools', label: '工具', en: '整理・重複・同步備份', ic: 'tools', c: '#9AA6CF' },
+  { key: 'tools', href: '#/tools', label: '工具', en: '整理・重複・備份', ic: 'tools', c: '#9AA6CF' },
   { key: 'settings', href: '#/settings', label: '設定', en: '資料夾・遠端連線', ic: 'gear', c: '#9AA6CF' },
 ];
 let status = null, version = null, cleanup = null, routeNo = 0;

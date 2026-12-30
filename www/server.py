@@ -895,7 +895,7 @@ def organize_preview(body: OrganizeIn):
 def organize_apply(body: OrganizeIn):
     _can_organize()
     if not organize.start("apply", body.include_estimated):
-        raise HTTPException(409, "整理或同步備份正在進行中，請稍後再試")
+        raise HTTPException(409, "整理或備份正在進行中，請稍後再試")
     return {"ok": True}
 
 
@@ -965,7 +965,7 @@ def delete_media(body: DeleteIn):
     return {"deleted": deleted, "failed": failed, "freed": freed}
 
 
-# ---------------------------------------------------------------- 同步備份
+# ---------------------------------------------------------------- 備份照片
 class SyncIn(BaseModel):
     src: str
     dst: str
@@ -988,21 +988,21 @@ class SyncAutoIn(BaseModel):
     enabled: bool
     src: str = ""
     dst: str = ""
-    delete: bool = False
+    time: str = syncer.AUTO_AT
 
 
 @app.post("/api/sync/auto")
 def sync_auto(body: SyncAutoIn):
     with refuse():
-        syncer.set_auto(body.enabled, body.src, body.dst, body.delete)
+        syncer.set_auto(body.enabled, body.src, body.dst, body.time)
     return syncer.auto_info()
 
 
-@app.post("/api/sync/auto/confirm")
-def sync_auto_confirm():
-    """一次少了很多檔案時，由使用者確認後才在備份刪除。"""
-    if not syncer.auto_once(confirmed=True):
-        raise HTTPException(409, "比對或同步正在進行中，請稍後再試")
+@app.post("/api/sync/auto/run")
+def sync_auto_run(confirm: bool = False):
+    """立即備份；confirm：一次更動或少了很多檔案時，由使用者確認照做。"""
+    with refuse():
+        syncer.auto_now(confirm)
     return syncer.auto_info()
 
 
@@ -1112,7 +1112,7 @@ def change_port(body: PortIn):
 def _idle() -> None:
     """搬檔案、同步到一半時不能重新啟動。"""
     if any(_working(x["id"]) for x in cfg.libraries()):
-        raise HTTPException(409, "正在整理資料夾或同步備份，請等它完成再試")
+        raise HTTPException(409, "正在整理資料夾或備份照片，請等它完成再試")
 
 
 def _working(lib_id: int) -> bool:

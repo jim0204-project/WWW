@@ -1,4 +1,4 @@
-"""同步備份：比對來源（A）與備份（B）兩個資料夾裡的照片影片，列出差異並由使用者選擇同步。
+"""備份照片：比對來源（A）與備份（B）兩個資料夾裡的照片影片，列出差異並由使用者選擇同步。
 
 差異分成四類
   missing  備份沒有              → 複製到備份
@@ -8,8 +8,8 @@
 
 原則：手動同步絕不刪除任何檔案；先寫入暫存檔、完整寫完才換成正式檔名；執行前會再確認檔案沒有變動。
 
-自動同步：打開後每小時比對一次，只做 A → B（missing、changed、renamed）。
-「刪除也同步」打開時，曾經兩邊都有、後來在 A 刪掉的檔案，B 的那份會移到資源回收筒；其他只在 B 有的檔案一律不動。
+定時備份：每天到了設定的時間，把 A 原封不動備份到 B（新增、更動、搬移、刪除都照做；電腦當時沒開就等開機後補做）。
+A 刪掉的檔案，B 的那份移到資源回收筒；不是由備份放進 B 的檔案一律不動。
 """
 from __future__ import annotations
 
@@ -18,12 +18,14 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
 import winreg
+from datetime import datetime, timedelta
 
-from .config import DATA, SKIP_DIRS, cfg, current_lib, use_lib
+from .config import DATA, SKIP_DIRS, bind_lib, cfg, current_lib, use_lib
 from .libs import inside
 from .scanner import media_kind, scanners
 
@@ -34,7 +36,8 @@ PART = ".www_part"
 TYPES = ("missing", "changed", "extra", "renamed")
 FULL_HASH_MAX = 16 << 20
 CHUNK = 4 << 20
-AUTO_EVERY = 3600
+AUTO_AT = "03:00"
+AUTO_RETRY = 3600                # 沒有成功（例如備份硬碟沒接上）時，隔多久再試
 AUTO_FRESH = 600                 # 剛放進來的檔案可能還沒寫完，下次再複製
 AUTO_CHANGED_MAX = 300           # 一次有這麼多檔案內容變了不尋常，交給使用者確認
 AUTO_DELETE_MAX = 500            # 一次刪了超過這麼多（或兩成），也要使用者確認
@@ -97,8 +100,8 @@ class SyncJob:
         self.warnings: list[str] = []
         self.state = {"phase": "idle", "message": "", "done": 0, "total": 0, "bytes": 0, "bytes_total": 0,
                       "error": None, "summary": None, "compared_at": None}
-        self.auto: dict = {}                              # 上次自動同步的結果
-        self.by_auto = False
+        self.auto: dict = {}                              # 上次定時備份的結果
+        self.by_auto = self.auto_running = False
         self._cancel = threading.Event()
 
     @property
@@ -234,7 +237,7 @@ class SyncJob:
     # ------------------------------------------------------------ 執行
     def run(self, todo: list[dict]) -> None:
         self._cancel.clear()
-        self.state.update(phase="copy", message="同步中", done=0, total=len(todo), bytes=0,
+        self.state.update(phase="copy", message="備份中", done=0, total=len(todo), bytes=0,
                           bytes_total=sum(i["size"] for i in todo if i["type"] != "renamed"),
                           error=None, summary=None)
         threading.Thread(target=self._guard, args=(self._run, todo), daemon=True, name="sync-copy").start()
@@ -366,45 +369,57 @@ def start_compare(src: str, dst: str) -> None:
     src, dst = check_pair(src, dst)
     with _start_lock:
         j = job()
-        if j.running:
-            raise RuntimeError("比對或同步正在進行中")
+        if j.running or j.auto_running:
+            raise RuntimeError("比對或備份正在進行中")
         cfg.set_library(current_lib(), sync_src=src, sync_dst=dst)
         j.compare(src, dst)
 
 
-def start_run(token: int, ids: list[int] | None, types: list[str] | None) -> int:
+def start_run(token: int, ids: list[int] | None, types: list[str] | None, auto: bool = False) -> int:
     from . import organize
 
     with _start_lock:
         j = job()
-        if j.running or any_copying():
-            raise RuntimeError("比對或同步正在進行中")
+        if j.running or any_copying() or (j.auto_running and not auto):
+            raise RuntimeError("比對或備份正在進行中")
         if organize.any_running():
-            raise RuntimeError("正在整理資料夾，請等整理完成後再同步")
+            raise RuntimeError("正在整理資料夾，請等整理完成後再備份")
         if token != j.token:
             raise RuntimeError("比對結果已經更新，請重新整理頁面")
         want = {*(ids or ()), *(types or ())}
         todo = [i for i in j.items if not i["done"] and (i["n"] in want or i["type"] in want)]
         if not todo:
-            raise RuntimeError("沒有需要同步的檔案")
+            raise RuntimeError("沒有需要備份的檔案")
         j.run(todo)
         return len(todo)
 
 
-# ---------------------------------------------------------------- 自動同步
+# ---------------------------------------------------------------- 定時備份
+_tried: dict[int, float] = {}
+
+
+def _pair() -> dict:
+    return (cfg.library(current_lib()) or {}).get("sync_auto") or {}
+
+
 def auto_info() -> dict:
-    pair = (cfg.library(current_lib()) or {}).get("sync_auto") or {}
-    return {"on": bool(pair), "src": pair.get("src", ""), "dst": pair.get("dst", ""), "delete": bool(pair.get("delete")), **job().auto}
+    p, j = _pair(), job()
+    return {"on": bool(p), "src": p.get("src", ""), "dst": p.get("dst", ""), "time": p.get("time", AUTO_AT), "running": j.auto_running,
+            **(j.auto or (_load(p["src"], p["dst"]).get("auto") if p else None) or {})}
 
 
-def set_auto(enabled: bool, src: str, dst: str, delete: bool = False) -> None:
-    """記住打開當時的兩個資料夾；之後手動比對別的資料夾不會影響自動同步。"""
-    pair = None
+def set_auto(enabled: bool, src: str, dst: str, at: str = AUTO_AT) -> None:
+    """記住打開當時的兩個資料夾；之後手動比對別的資料夾不會影響定時備份。"""
+    old, pair = _pair(), None
     if enabled:
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", at):
+            raise ValueError("請選擇備份時間")
         src, dst = check_pair(src, dst)
-        pair = {"src": src, "dst": dst, "delete": delete}
+        pair = {"src": src, "dst": dst, "time": at}
     cfg.set_library(current_lib(), sync_auto=pair)
-    job().auto = {}
+    if not pair or (old.get("src"), old.get("dst")) != (src, dst):
+        job().auto = {}
+        _tried.pop(current_lib(), None)
 
 
 def _wait(j: SyncJob) -> None:
@@ -421,24 +436,24 @@ def _fresh(path: str) -> bool:
         return True
 
 
-# 上次同步後「兩邊都有」的檔案：只有這些在 A 消失時，才算是使用者刪掉的
+# 上次備份後「兩邊都有」的檔案：只有這些在 A 消失時，才算是使用者刪掉的
 def _seen_path():
     return DATA / f"synced-{current_lib()}.json"
 
 
-def _load_seen(src: str, dst: str) -> dict:
+def _load(src: str, dst: str) -> dict:
     try:
         d = json.loads(_seen_path().read_text(encoding="utf-8"))
-        return d["files"] if (d["src"], d["dst"]) == (src, dst) else {}
+        return d if (d["src"], d["dst"]) == (src, dst) else {}
     except (OSError, ValueError, KeyError):
         return {}
 
 
-def _save_seen(src: str, dst: str, keep: dict) -> None:
+def _save(src: str, dst: str, keep: dict, auto: dict, ok_at: float) -> None:
     a, b = (_walk(p, [], lambda: False, lambda n: None) for p in (src, dst))
     files = {**keep, **{k: b[k][1:] for k, v in a.items() if k in b and b[k][1] == v[1]}}
     tmp = _seen_path().with_suffix(".tmp")
-    tmp.write_text(json.dumps({"src": src, "dst": dst, "files": files}, ensure_ascii=False), encoding="utf-8")
+    tmp.write_text(json.dumps({"src": src, "dst": dst, "ok_at": ok_at, "auto": auto, "files": files}, ensure_ascii=False), encoding="utf-8")
     tmp.replace(_seen_path())
 
 
@@ -501,66 +516,97 @@ def _delete_gone(j: SyncJob, seen: dict, confirmed: bool) -> tuple[int, int, dic
             del left[k]
             n += 1
         except (OSError, RuntimeError) as e:
-            log.warning("同步刪除失敗 %s：%s", i["path"], e)
+            log.warning("備份端刪除失敗 %s：%s", i["path"], e)
     if n:
-        log.info("同步刪除：%d 個", n)
+        log.info("備份端刪除：%d 個", n)
     return n, 0, left
 
 
-def auto_once(confirmed: bool = False) -> bool:
-    """對目前的使用者自動同步一次；現在不適合執行就回傳 False，稍後再試。"""
+def auto_once(confirmed: bool = False, now: bool = False) -> bool:
+    """替目前的使用者備份一次；現在不適合執行就回傳 False，稍後再試。now：使用者按了立即備份。"""
     from . import organize
 
-    pair = (cfg.library(current_lib()) or {}).get("sync_auto")
+    pair = _pair()
     if not pair or organize.any_running():
         return False
     j = job()
+    with _start_lock:
+        looking = not (confirmed or now) and not j.by_auto and time.time() - (j.state["compared_at"] or 0) < 1800
+        if j.running or j.auto_running or any_copying() or looking:       # 使用者正在看手動比對的結果，不要換掉
+            return False
+        j.auto_running = True
     note = ""
     ok = failed = deleted = hold = 0
+    seen = left = None
+    began = time.time()
     try:
         src, dst = check_pair(pair["src"], pair["dst"])
-        with _start_lock:
-            looking = not confirmed and not j.by_auto and time.time() - (j.state["compared_at"] or 0) < 1800
-            if j.running or any_copying() or looking:            # 使用者正在看手動比對的結果，不要換掉
-                return False
-            j.compare(src, dst, auto=True)
+        j.compare(src, dst, auto=True)
         _wait(j)
-        seen = _load_seen(src, dst)
-        todo = [i for i in j.items if i["type"] in ("missing", "changed", "renamed") and not i.get("dst_newer")
-                and not _fresh(os.path.join(src, i["path"]))]
-        if sum(i["type"] == "changed" for i in todo) > AUTO_CHANGED_MAX:
+        was = _load(src, dst)
+        seen = was.get("files", {})
+        todo = [i for i in j.items if i["type"] in ("missing", "changed", "renamed")
+                and (now or not _fresh(os.path.join(src, i["path"])))]
+        changed = sum(i["type"] == "changed" for i in todo)
+        if changed > AUTO_CHANGED_MAX and not confirmed:
             todo = [i for i in todo if i["type"] != "changed"]
-            note = "有很多檔案的內容變了，為了安全沒有自動更新，請按「開始比對」確認"
+            hold = changed
         if todo:
-            start_run(j.token, [i["n"] for i in todo], None)
+            start_run(j.token, [i["n"] for i in todo], None, auto=True)
             _wait(j)
             ok, failed = j.state["summary"]["ok"], j.state["summary"]["failed"]
             if failed:
-                note = f"{failed} 個檔案沒有成功，下次會再試"
-        left: dict = {}
-        if pair.get("delete"):
-            deleted, hold, left = _delete_gone(j, seen, confirmed)
-        _save_seen(src, dst, left)
+                note = f"{failed} 個檔案沒有成功，稍後會再試"
+        left = {}
+        if pair.get("delete", True):
+            deleted, more, left = _delete_gone(j, seen, confirmed)
+            hold += more
     except (ValueError, RuntimeError, OSError) as e:              # 例如備份硬碟沒有接上
         note = str(e)
-    j.auto = {"at": time.time(), "copied": ok, "deleted": deleted, "hold": hold, "note": note}
+    finally:
+        j.auto = {"at": time.time(), "copied": ok, "deleted": deleted, "hold": hold, "note": note}
+        try:
+            if left is not None:
+                _save(src, dst, left, j.auto, was.get("ok_at", 0) if note else began)
+        finally:
+            j.auto_running = False
     if note or hold:
-        log.warning("自動同步：%s", note or f"有 {hold} 個檔案等使用者確認後才刪除")
+        log.warning("定時備份：%s", note or f"有 {hold} 個檔案等使用者確認")
     return True
+
+
+def auto_now(confirmed: bool = False) -> None:
+    from . import organize
+
+    j = job()
+    if not _pair():
+        raise RuntimeError("請先打開定時備份")
+    if j.running or j.auto_running or any_copying() or organize.any_running():
+        raise RuntimeError("比對、備份或整理正在進行中，請稍後再試")
+    t = threading.Thread(target=bind_lib(auto_once), args=(confirmed, True), daemon=True, name="backup-now")
+    t.start()
+    t.join(1)                                                     # 等它開始，畫面才能接著顯示進度
+
+
+def _due(at: str) -> float:
+    """最近一次應該備份的時間。"""
+    now = datetime.now()
+    t = now.replace(hour=int(at[:2]), minute=int(at[3:]), second=0, microsecond=0)
+    return (t if t <= now else t - timedelta(days=1)).timestamp()
 
 
 def auto_loop() -> None:
     time.sleep(180)
-    last: dict[int, float] = {}
     while True:
         for lib in cfg.libraries():
-            if time.time() - last.get(lib["id"], 0) < AUTO_EVERY:
-                continue
+            n = lib["id"]
             try:
-                with use_lib(lib["id"]):
-                    if auto_once():
-                        last[lib["id"]] = time.time()
+                with use_lib(n):
+                    p = _pair()
+                    if (p and time.time() - _tried.get(n, 0) >= AUTO_RETRY
+                            and _load(p["src"], p["dst"]).get("ok_at", 0) < _due(p.get("time", AUTO_AT)) and auto_once()):
+                        _tried[n] = time.time()
             except Exception:  # noqa: BLE001
-                last[lib["id"]] = time.time()
-                log.exception("自動同步失敗")
+                _tried[n] = time.time()
+                log.exception("定時備份失敗")
         time.sleep(60)

@@ -4,7 +4,7 @@ import { openViewer, staticSource } from './viewer.js';
 import { syncTab } from './sync.js';
 import { datesTab, dateBatchView } from './dates.js';
 
-const TABS = [['organize', '整理資料夾', 'sort', 'blue'], ['dates', '修正日期', 'calendar', 'blue'], ['dupes', '重複項目', 'dup', 'orange'], ['large', '大檔案', 'big', 'green'], ['sync', '同步備份', 'sync', 'navy']];
+const TABS = [['organize', '整理資料夾', 'sort', 'blue'], ['dates', '修正日期', 'calendar', 'blue'], ['dupes', '重複項目', 'dup', 'orange'], ['large', '大檔案', 'big', 'green'], ['sync', '備份照片', 'sync', 'navy']];
 const toItem = (it) => [it.id, it.kind, it.taken_at, it.w, it.h, it.dur];
 const notes = (it) => `${it.w ? `　${it.w}×${it.h}` : ''}${it.kind === 1 ? `　${fmtDur(it.dur)}` : ''}`;
 const pickBox = (sel, id, redraw) => h('input', { type: 'checkbox', class: 'check', checked: sel.has(id), style: { accentColor: 'var(--red)' }, onchange: (e) => { e.target.checked ? sel.add(id) : sel.delete(id); redraw(); } });
@@ -15,7 +15,7 @@ export async function toolsView(view, sub) {
   const tab = TABS.some(([k]) => k === sub) ? sub : 'organize';
   const body = h('div');
   const page = h('div', { class: 'page' },
-    frozen(pageHead('工具', h('p', {}, '整理資料夾結構、清掉重複與佔空間的檔案、同步備份。')),
+    frozen(pageHead('工具', h('p', {}, '整理資料夾結構、清掉重複與佔空間的檔案、備份照片。')),
       h('div', { class: 'tabs' }, TABS.map(([k, t, ic, c]) => h('a', { class: `tab ${tab === k ? 'on' : ''}`, style: { '--c': `var(--${c})` }, href: `#/tools/${k}`, html: `${icon(ic)}${t}` })))),
     body);
   view.replaceChildren(page);
