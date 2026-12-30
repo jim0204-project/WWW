@@ -28,19 +28,32 @@ export async function syncTab(body) {
       autoBox),
     out);
 
+  const setAuto = async (body, msg) => {
+    await attempt(async () => { info.auto = await post('/api/sync/auto', body); toast(msg, 'ok'); });
+    drawAuto();
+  };
+  const lines = (t) => t.filter(Boolean).flatMap((x, i) => [i ? h('br') : null, h('span', { style: { wordBreak: 'break-all' } }, x)]).filter(Boolean);
+
   function drawAuto() {
-    const a = info.auto;
-    const text = ['每小時把 A 新增或更動的檔案複製到 B。不會刪除 B 的檔案，在 A 刪掉的照片會留在 B。',
-      a.on ? `目前：${a.src} → ${a.dst}` : '',
-      a.on && a.at ? `上次 ${when(a.at)}：${a.copied ? `同步了 ${num(a.copied)} 個檔案` : a.note ? '沒有同步' : '沒有需要同步的檔案'}${a.note ? `（${a.note}）` : ''}` : ''];
-    autoBox.replaceChildren(setRow('自動同步', text.filter(Boolean).flatMap((t, i) => (i ? [h('br'), h('span', { style: { wordBreak: 'break-all' } }, t)] : [t])),
-      switchBox(a.on, async (enabled) => {
-        await attempt(async () => {
-          info.auto = await post('/api/sync/auto', { enabled, src: src.value, dst: dst.value });
-          toast(enabled ? '已打開自動同步' : '已關閉自動同步', 'ok');
-        });
-        drawAuto();
-      }, '自動同步')));
+    const a = info.auto, pair = { src: a.src, dst: a.dst };
+    const did = [a.copied ? `同步了 ${num(a.copied)} 個檔案` : '', a.deleted ? `刪除了 ${num(a.deleted)} 個` : ''].filter(Boolean).join('、');
+    autoBox.replaceChildren(...[
+      setRow('自動同步', lines(['每小時把 A 新增或更動的檔案複製到 B。',
+        a.on ? `目前：${a.src} → ${a.dst}` : '',
+        a.on && a.at ? `上次 ${when(a.at)}：${did || (a.note || a.hold ? '沒有同步' : '沒有需要同步的檔案')}${a.note ? `（${a.note}）` : ''}` : '']),
+        switchBox(a.on, (on) => setAuto({ enabled: on, src: src.value, dst: dst.value }, on ? '已打開自動同步' : '已關閉自動同步'), '自動同步')),
+      a.on ? setRow('刪除也同步', a.delete ? '在 A 刪掉的照片影片，B 的那份也會移到資源回收筒。一次刪很多時會先問你。' : '關閉時，在 A 刪掉的照片影片會留在 B。',
+        switchBox(a.delete, async (on) => {
+          if (on && !await confirmDialog('刪除也要同步？', `之後在 A 刪掉的檔案，B 的那份也會移到資源回收筒。\n放不下回收筒的大檔案會改放到 B 的 .www_old 資料夾。\n\n原本就只在 B 有的檔案不會動。`, { ok: '打開', cls: 'blue' })) { drawAuto(); return; }
+          await setAuto({ enabled: true, ...pair, delete: on }, on ? '刪除也會同步' : '已關閉，刪除不會同步');
+        }, '刪除也同步')) : null,
+      a.hold ? h('div', { class: 'row' }, h('span', { class: 'badge orange' }, '等你確認'), h('span', { class: 'grow' }, `A 一次少了 ${num(a.hold)} 個檔案，B 的那些還沒有刪除。`),
+        h('button', { class: 'btn danger', onclick: async (e) => {
+          if (!await confirmDialog(`在 B 刪除這 ${num(a.hold)} 個檔案？`, '會移到資源回收筒。如果不是你刪的，請先檢查 A 資料夾。', { ok: '刪除', cls: 'danger' })) return;
+          e.target.disabled = true;
+          await attempt(async () => { info.auto = await post('/api/sync/auto/confirm'); });
+          poll();
+        } }, '在 B 也刪除')) : null].filter(Boolean));
   }
 
   const compare = () => attempt(async () => {

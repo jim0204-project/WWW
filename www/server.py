@@ -988,12 +988,21 @@ class SyncAutoIn(BaseModel):
     enabled: bool
     src: str = ""
     dst: str = ""
+    delete: bool = False
 
 
 @app.post("/api/sync/auto")
 def sync_auto(body: SyncAutoIn):
     with refuse():
-        syncer.set_auto(body.enabled, body.src, body.dst)
+        syncer.set_auto(body.enabled, body.src, body.dst, body.delete)
+    return syncer.auto_info()
+
+
+@app.post("/api/sync/auto/confirm")
+def sync_auto_confirm():
+    """一次少了很多檔案時，由使用者確認後才在備份刪除。"""
+    if not syncer.auto_once(confirmed=True):
+        raise HTTPException(409, "比對或同步正在進行中，請稍後再試")
     return syncer.auto_info()
 
 

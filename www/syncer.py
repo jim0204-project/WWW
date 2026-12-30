@@ -6,20 +6,24 @@
   extra    只在備份有            → 需要時可以複製回來源
   renamed  內容相同但位置 / 檔名不同 → 需要時可以把備份裡的檔案改成和來源一致
 
-原則：絕不刪除任何檔案；先寫入暫存檔、完整寫完才換成正式檔名；執行前會再確認檔案沒有變動。
+原則：手動同步絕不刪除任何檔案；先寫入暫存檔、完整寫完才換成正式檔名；執行前會再確認檔案沒有變動。
 
-自動同步：打開後每小時比對一次，只做 A → B（missing、changed、renamed）；extra 一律留給使用者決定。
+自動同步：打開後每小時比對一次，只做 A → B（missing、changed、renamed）。
+「刪除也同步」打開時，曾經兩邊都有、後來在 A 刪掉的檔案，B 的那份會移到資源回收筒；其他只在 B 有的檔案一律不動。
 """
 from __future__ import annotations
 
+import ctypes
 import hashlib
+import json
 import logging
 import os
 import shutil
 import threading
 import time
+import winreg
 
-from .config import SKIP_DIRS, cfg, current_lib, use_lib
+from .config import DATA, SKIP_DIRS, cfg, current_lib, use_lib
 from .libs import inside
 from .scanner import media_kind, scanners
 
@@ -33,6 +37,7 @@ CHUNK = 4 << 20
 AUTO_EVERY = 3600
 AUTO_FRESH = 600                 # 剛放進來的檔案可能還沒寫完，下次再複製
 AUTO_CHANGED_MAX = 300           # 一次有這麼多檔案內容變了不尋常，交給使用者確認
+AUTO_DELETE_MAX = 500            # 一次刪了超過這麼多（或兩成），也要使用者確認
 
 _start_lock = threading.Lock()
 
@@ -389,15 +394,15 @@ def start_run(token: int, ids: list[int] | None, types: list[str] | None) -> int
 # ---------------------------------------------------------------- 自動同步
 def auto_info() -> dict:
     pair = (cfg.library(current_lib()) or {}).get("sync_auto") or {}
-    return {"on": bool(pair), "src": pair.get("src", ""), "dst": pair.get("dst", ""), **job().auto}
+    return {"on": bool(pair), "src": pair.get("src", ""), "dst": pair.get("dst", ""), "delete": bool(pair.get("delete")), **job().auto}
 
 
-def set_auto(enabled: bool, src: str, dst: str) -> None:
+def set_auto(enabled: bool, src: str, dst: str, delete: bool = False) -> None:
     """記住打開當時的兩個資料夾；之後手動比對別的資料夾不會影響自動同步。"""
     pair = None
     if enabled:
         src, dst = check_pair(src, dst)
-        pair = {"src": src, "dst": dst}
+        pair = {"src": src, "dst": dst, "delete": delete}
     cfg.set_library(current_lib(), sync_auto=pair)
     job().auto = {}
 
@@ -416,22 +421,111 @@ def _fresh(path: str) -> bool:
         return True
 
 
-def auto_once() -> bool:
+# 上次同步後「兩邊都有」的檔案：只有這些在 A 消失時，才算是使用者刪掉的
+def _seen_path():
+    return DATA / f"synced-{current_lib()}.json"
+
+
+def _load_seen(src: str, dst: str) -> dict:
+    try:
+        d = json.loads(_seen_path().read_text(encoding="utf-8"))
+        return d["files"] if (d["src"], d["dst"]) == (src, dst) else {}
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def _save_seen(src: str, dst: str, keep: dict) -> None:
+    a, b = (_walk(p, [], lambda: False, lambda n: None) for p in (src, dst))
+    files = {**keep, **{k: b[k][1:] for k, v in a.items() if k in b and b[k][1] == v[1]}}
+    tmp = _seen_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps({"src": src, "dst": dst, "files": files}, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(_seen_path())
+
+
+def _bin_room(path: str) -> int:
+    """這顆磁碟的資源回收筒還放得下多少；放不下的檔案 Windows 會直接永久刪除，隨身碟與網路磁碟則沒有回收筒。"""
+    class Info(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_uint32), ("size", ctypes.c_int64), ("n", ctypes.c_int64)]
+
+    root = os.path.splitdrive(path)[0] + "\\"
+    k = ctypes.windll.kernel32
+    if k.GetDriveTypeW(root) != 3:
+        return 0
+    name = ctypes.create_unicode_buffer(64)
+    info = Info(ctypes.sizeof(Info))
+    if not k.GetVolumeNameForVolumeMountPointW(root, name, 64) or ctypes.windll.shell32.SHQueryRecycleBinW(root, ctypes.byref(info)):
+        return 0
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\"
+                            + name.value[name.value.index("{"):].rstrip("\\")) as key:
+            if winreg.QueryValueEx(key, "NukeOnDelete")[0]:
+                return 0
+            return max(0, (winreg.QueryValueEx(key, "MaxCapacity")[0] << 20) - info.size)
+    except (OSError, ValueError):
+        return 0
+
+
+def _delete_gone(j: SyncJob, seen: dict, confirmed: bool) -> tuple[int, int, dict]:
+    """回傳（刪了幾個, 等使用者確認幾個, 還沒處理、下次要繼續記得的）。"""
+    from send2trash import send2trash
+
+    from . import organize
+
+    gone = {}
+    for i in j.items:
+        was = seen.get(i["path"].lower())
+        if i["type"] == "extra" and was and was[0] == i["size"] and abs(was[1] - i["mtime"]) <= 2:
+            gone[i["path"].lower()] = i
+    left = {k: seen[k] for k in gone}
+    if not gone or organize.any_running() or any(w.startswith("無法讀取") for w in j.warnings):
+        return 0, 0, left
+    if not confirmed and len(gone) > min(AUTO_DELETE_MAX, max(20, len(seen) // 5)):
+        return 0, len(gone), left
+    room = _bin_room(j.dst)
+    batch = time.strftime("%Y%m%d_%H%M%S")
+    n = 0
+    for k, i in sorted(gone.items(), key=lambda x: x[1]["size"]):
+        full = os.path.normpath(os.path.join(j.dst, i["path"]))
+        if not os.path.isdir(j.src) or os.path.exists(os.path.join(j.src, i["path"])):
+            continue
+        try:
+            j._unchanged(full, i["size"], i["mtime"])
+            if i["size"] < room:
+                send2trash(full)
+                room -= i["size"]
+            else:                                                 # 回收筒放不下：先留在 .www_old，不要永久刪除
+                keep = os.path.join(j.dst, OLD_DIR, batch, i["path"])
+                os.makedirs(os.path.dirname(keep), exist_ok=True)
+                os.rename(full, keep)
+            i["done"] = True
+            del left[k]
+            n += 1
+        except (OSError, RuntimeError) as e:
+            log.warning("同步刪除失敗 %s：%s", i["path"], e)
+    if n:
+        log.info("同步刪除：%d 個", n)
+    return n, 0, left
+
+
+def auto_once(confirmed: bool = False) -> bool:
     """對目前的使用者自動同步一次；現在不適合執行就回傳 False，稍後再試。"""
+    from . import organize
+
     pair = (cfg.library(current_lib()) or {}).get("sync_auto")
-    if not pair:
+    if not pair or organize.any_running():
         return False
     j = job()
     note = ""
-    ok = failed = 0
+    ok = failed = deleted = hold = 0
     try:
         src, dst = check_pair(pair["src"], pair["dst"])
         with _start_lock:
-            looking = not j.by_auto and time.time() - (j.state["compared_at"] or 0) < 1800
+            looking = not confirmed and not j.by_auto and time.time() - (j.state["compared_at"] or 0) < 1800
             if j.running or any_copying() or looking:            # 使用者正在看手動比對的結果，不要換掉
                 return False
             j.compare(src, dst, auto=True)
         _wait(j)
+        seen = _load_seen(src, dst)
         todo = [i for i in j.items if i["type"] in ("missing", "changed", "renamed") and not i.get("dst_newer")
                 and not _fresh(os.path.join(src, i["path"]))]
         if sum(i["type"] == "changed" for i in todo) > AUTO_CHANGED_MAX:
@@ -443,11 +537,15 @@ def auto_once() -> bool:
             ok, failed = j.state["summary"]["ok"], j.state["summary"]["failed"]
             if failed:
                 note = f"{failed} 個檔案沒有成功，下次會再試"
-    except (ValueError, RuntimeError) as e:                       # 例如備份硬碟沒有接上
+        left: dict = {}
+        if pair.get("delete"):
+            deleted, hold, left = _delete_gone(j, seen, confirmed)
+        _save_seen(src, dst, left)
+    except (ValueError, RuntimeError, OSError) as e:              # 例如備份硬碟沒有接上
         note = str(e)
-    j.auto = {"at": time.time(), "copied": ok, "note": note}
-    if note:
-        log.warning("自動同步：%s", note)
+    j.auto = {"at": time.time(), "copied": ok, "deleted": deleted, "hold": hold, "note": note}
+    if note or hold:
+        log.warning("自動同步：%s", note or f"有 {hold} 個檔案等使用者確認後才刪除")
     return True
 
 
