@@ -292,7 +292,7 @@ export function openViewer(source, index, opts = {}) {
         class: `fbox ${f.name ? '' : 'unk'} ${marked(f) ? 'mark' : ''}`, title: f.name || '點一下命名',
         style: boxStyle(f.x, f.y, f.w, f.h),
         onclick: (e) => { e.stopPropagation(); nameFace(f); },
-      }, h('span', {}, f.name || '這是誰？')));
+      }, h('span', f.name ? { translate: 'no' } : {}, f.name || '這是誰？')));
     }
   }
   function zoomToFace() {
@@ -326,7 +326,7 @@ export function openViewer(source, index, opts = {}) {
       ? h('div', { class: 'fchips' }, faces.map((f) => h('button', {
         class: `fchip ${f.name ? '' : 'unk'}`,
         onclick: () => { if (f.name) { close(); location.hash = `#/who/${f.person_id}`; } else nameFace(f); },
-      }, h('img', { src: `/face/${f.id}`, alt: '' }), f.name || '這是誰？')))
+      }, h('img', { src: `/face/${f.id}`, alt: '' }), h('span', f.name ? { translate: 'no' } : {}, f.name || '這是誰？'))))
       : h('div', { class: 'sub' }, (d.processed & 2) ? '沒有偵測到人臉' : '尚未完成人臉辨識');
     const where = [];
     if (d.lat != null) {

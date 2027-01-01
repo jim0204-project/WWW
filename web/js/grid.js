@@ -1,5 +1,5 @@
 // 虛擬捲動相片格（依「年月 → 日」分組）＋ 時間 / 地點 / 人物篩選列
-import { h, icon, get, fmtDay, fmtDur, fmtBytes, num, modal, isMobile, on, emit, placeName, toast, emptyBox, segmented, personCard } from './ui.js';
+import { h, icon, get, fmtDay, fmtDur, fmtBytes, num, modal, isMobile, on, emit, placeName, toast, emptyBox, segmented, personCard, place, fmtMonth, fmtYear, fmtYearMonth } from './ui.js';
 
 const PAGE = 240;
 const GAP = 4;
@@ -45,7 +45,7 @@ const fetchFirst = (params) => Promise.all([get('/api/days', params), get('/api/
 export const gridSkeleton = () => h('div', { class: 'gskel', 'aria-label': '載入中' }, Array.from({ length: 24 }, () => h('i')));
 
 export class MediaGrid {
-  constructor({ host, scroller, fixed = {}, filters = {}, headers = true, rail = true, monthTitle = (y, m) => `${y}年${m}月`, onOpen, onCount, empty }) {
+  constructor({ host, scroller, fixed = {}, filters = {}, headers = true, rail = true, monthTitle = fmtYearMonth, onOpen, onCount, empty }) {
     Object.assign(this, { scroller, fixed, filters, headers, monthTitle, onOpen, onCount, empty });
     this.days = []; this.total = 0; this.rows = []; this.months = [];
     this.pages = new Map(); this.live = new Map(); this.gen = 0;
@@ -299,7 +299,7 @@ export class MediaGrid {
     for (const m of this.months) {
       const [y, mo] = splitMonth(m.ym);
       if (y !== year) { year = y; this.rail.append(h('div', { class: 'yr', onclick: () => this.jump(m) }, `${y}`)); }
-      m.btn = h('button', { class: 'mo', title: `${num(m.count)} 個`, onclick: () => this.jump(m) }, `${mo}月`);
+      m.btn = h('button', { class: 'mo', title: `${num(m.count)} 個`, onclick: () => this.jump(m) }, fmtMonth(mo));
       this.rail.append(m.btn);
     }
     this.el.style.gridTemplateColumns = this.months.length > 1 && !isMobile() ? '' : 'minmax(0, 1fr)';
@@ -317,7 +317,7 @@ export class MediaGrid {
       this._cur = cur;
       if (!isMobile()) cur.btn?.scrollIntoView({ block: 'nearest' });
       const [y, mo] = splitMonth(cur.ym);
-      if (this.fab) this.fab.innerHTML = `${icon('calendar')}${y}年${mo}月`;
+      if (this.fab) this.fab.innerHTML = `${icon('calendar')}${fmtYearMonth(y, mo)}`;
     }
   }
 
@@ -330,10 +330,10 @@ export class MediaGrid {
       const [y, mo] = splitMonth(m.ym);
       if (y !== year) {
         year = y;
-        body.append(h('div', { class: 'sec-title' }, `${y}年`, h('i')));
+        body.append(h('div', { class: 'sec-title' }, fmtYear(y), h('i')));
         wrap = h('div', { class: 'row' }); body.append(wrap);
       }
-      wrap.append(h('button', { class: `pill ${m === this._cur ? 'on c-blue' : ''}`, onclick: () => { dlg.close(); this.jump(m); } }, `${mo}月`, h('small', { class: 'sub', style: { color: 'inherit', opacity: .7 } }, num(m.count))));
+      wrap.append(h('button', { class: `pill ${m === this._cur ? 'on c-blue' : ''}`, onclick: () => { dlg.close(); this.jump(m); } }, fmtMonth(mo), h('small', { class: 'sub', style: { color: 'inherit', opacity: .7 } }, num(m.count))));
     }
     const dlg = modal({ title: '跳到哪個月份', body });
   }
@@ -369,6 +369,7 @@ export function filterBar({ filters, onChange, hide = [], fixed = {} }) {
   return { el, setCount: (n) => { countEl.textContent = n == null ? '' : `共 ${num(n)} 個項目`; } };
 }
 
+// 資料夾、檔案、人的名字不翻譯（translate="no"）
 const folderName = (p) => (p === '.' ? '最外層' : p.replaceAll('/', ' › '));
 
 async function pickFolderFilter(filters, fixed, set) {
@@ -399,8 +400,8 @@ async function pickDate(filters, fixed, set) {
     h('div', { class: 'sec-title' }, '選一個年份', h('i')),
     h('div', { class: 'row' }, [...years].map(([y, n]) => h('button', {
       class: `pill ${filters.from === `${y}-01-01` && filters.to === `${y}-12-31` ? 'on c-blue' : ''}`,
-      onclick: () => { dlg.close(); set({ from: `${y}-01-01`, to: `${y}-12-31`, _date: `${y}年` }); },
-    }, `${y}年`, h('small', { style: { opacity: .7 } }, num(n))))),
+      onclick: () => { dlg.close(); set({ from: `${y}-01-01`, to: `${y}-12-31`, _date: fmtYear(y) }); },
+    }, fmtYear(y), h('small', { style: { opacity: .7 } }, num(n))))),
     h('div', { class: 'sec-title' }, '或自訂日期範圍', h('i')),
     h('div', { class: 'row' }, h('div', { class: 'grow' }, from), '到', h('div', { class: 'grow' }, to)));
   const dlg = modal({
@@ -461,11 +462,11 @@ function groupPlaces(places) {
 export function placeListEl(places, { onCountry, onRegion, onPlace, active = {} }) {
   const el = h('div', { class: 'placelist' });
   for (const c of groupPlaces(places)) {
-    el.append(h('div', { class: 'country', onclick: () => onCountry(c) }, h('span', { html: icon('globe') }), c.name, h('span', { class: 'badge green' }, num(c.count))));
+    el.append(h('div', { class: 'country', onclick: () => onCountry(c) }, h('span', { html: icon('globe') }), place(c.name), h('span', { class: 'badge green' }, num(c.count))));
     for (const r of [...c.regions.values()].sort((a, b) => b.count - a.count)) {
-      if (r.name && r.name !== c.name) el.append(h('div', { class: 'region', onclick: () => onRegion(c, r) }, `${r.name}　${num(r.count)}`));
+      if (r.name && r.name !== c.name) el.append(h('div', { class: 'region', onclick: () => onRegion(c, r) }, `${place(r.name)}　${num(r.count)}`));
       el.append(h('div', { class: 'cities' }, r.places.sort((a, b) => b.count - a.count).map((p) =>
-        h('button', { class: `placechip ${(active.place || []).includes(p.id) ? 'on' : ''}`, onclick: () => onPlace(p, c, r) }, p.city || r.name || c.name, h('small', {}, num(p.count))))));
+        h('button', { class: `placechip ${(active.place || []).includes(p.id) ? 'on' : ''}`, onclick: () => onPlace(p, c, r) }, place(p.city || r.name || c.name), h('small', {}, num(p.count))))));
     }
   }
   if (!places.length) el.append(emptyBox('pin', '還沒有含 GPS 資訊的照片', '手機拍照時開啟定位，照片就會出現在這裡'));
@@ -479,8 +480,8 @@ async function pickPlace(filters, fixed, set) {
     title: '依地點篩選', wide: true,
     body: placeListEl(data.places, {
       active: filters,
-      onCountry: (c) => choose({ cc: c.cc, _place: c.name }),
-      onRegion: (c, r) => choose({ cc: c.cc, region: r.name, _place: `${c.name} ${r.name}` }),
+      onCountry: (c) => choose({ cc: c.cc, _place: place(c.name) }),
+      onRegion: (c, r) => choose({ cc: c.cc, region: r.name, _place: placeName({ country: c.name, region: r.name }) }),
       onPlace: (p) => choose({ place: [p.id], _place: placeName(p) }),
     }),
     actions: [{ label: '清除', onclick: () => set({ cc: '', region: '', place: [], _place: '' }) }],

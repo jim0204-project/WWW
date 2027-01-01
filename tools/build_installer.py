@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 EXE = ROOT / "時地人安裝檔.exe"
 INFO = ROOT / "installer" / "build.json"          # 上次製作的版本；不列入內容比對
 CSC = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
-TOP = ("app.pyw", "start.bat", "requirements.txt", "README.md")
+TOP = ("app.pyw", "start.bat", "requirements.txt", "README.md", "README.en.md", "LICENSE")
 DIRS = ("www", "web", "tools", "assets")
 
 
@@ -54,7 +54,7 @@ def build() -> Path:
         t = Path(t)
         (t / "payload.zip").write_bytes(buf.getvalue())
         (t / "Version.cs").write_text(
-            "using System.Reflection;\n[assembly: AssemblyTitle(\"時地人 WWW 安裝程式\")]\n[assembly: AssemblyProduct(\"時地人 WWW\")]\n"
+            "using System.Reflection;\n[assembly: AssemblyTitle(\"時地人 WWW Setup\")]\n[assembly: AssemblyProduct(\"時地人 WWW\")]\n"
             f"[assembly: AssemblyVersion(\"{ver}.0\")]\n[assembly: AssemblyFileVersion(\"{ver}.0\")]\n"
             f"static class Build {{ public const string Version = \"{ver}\", Repo = \"{meta['repo']}\"; public const int Setup = {int(meta['setup'])}; }}\n", encoding="utf-8-sig")
         out = t / "setup.exe"

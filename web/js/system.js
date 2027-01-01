@@ -103,7 +103,7 @@ export function publishCard(p0) {
     const url = h('input', { class: 'input', value: p.url || '', placeholder: 'https://github.com/帳號/倉庫名稱', spellcheck: 'false', autocapitalize: 'off' });
     card.replaceChildren(
       h('h2', {}, '程式碼備份與安裝檔'),
-      h('p', { class: 'sub', style: { marginTop: 0 } }, '程式有變動時，會自動重做安裝檔並上傳到你的 GitHub 倉庫。只上傳程式碼，照片、人名、資料庫和設定都留在這台電腦。'),
+      h('p', { class: 'sub', style: { marginTop: 0 } }, '程式有變動時，會自動更新說明、介紹圖和安裝檔，並上傳到你的 GitHub 倉庫。只上傳程式碼，照片、人名、資料庫和設定都留在這台電腦。'),
       setRow('安裝檔', p.installer ? `${p.installer.version} 版・${fmtBytes(p.installer_size)}・${fmtStamp(p.installer.built)} 製作。給別人執行就能安裝，會自動從 GitHub 抓最新版。` : '還沒有製作。',
         p.installer ? h('a', { class: 'btn', href: '/api/installer', html: `${icon('download')}下載` }) : null),
       h('div', { style: { borderTop: '1px solid var(--line)', padding: '12px 0' } }, h('b', {}, 'GitHub 倉庫'), p.public ? h('span', { class: 'badge', style: { marginLeft: '8px' } }, '公開') : null,

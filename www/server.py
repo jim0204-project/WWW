@@ -241,6 +241,7 @@ class SettingsIn(BaseModel):
     rescan_minutes: int | None = None
     geo_auto_download: bool | None = None
     memories: bool | None = None
+    lang: str | None = None                            # 系統匣選單的語言；網頁的記在各自的裝置上
 
 
 def _clean_folder(path: str, own: str = "不能選擇本程式自己的資料夾") -> str:
@@ -273,8 +274,11 @@ def set_settings(s: SettingsIn):
         cfg.set_library(current_lib(), photo_dir=_photo_folder(kw.pop("photo_dir"), current_lib()))
     if "rescan_minutes" in kw:
         kw["rescan_minutes"] = max(1, min(1440, kw["rescan_minutes"]))
+    if kw.get("lang") not in (None, "zh", "en"):
+        kw.pop("lang")
     cfg.set(**kw)
-    scanners.request_all()
+    if set(kw) != {"lang"}:
+        scanners.request_all()
     return {"ok": True}
 
 
@@ -842,6 +846,12 @@ def category_set(body: CategorySetIn):
 
 
 # ---------------------------------------------------------------- 地點
+@app.get("/api/places/en")
+def places_en():
+    """這個照片庫用到的地名的英文：{中文: 英文}"""
+    return geocoder.english([tuple(r) for r in db.q("SELECT DISTINCT cc, country, region, city FROM places")])
+
+
 @app.get("/api/places")
 def places(request: Request):
     where, args = build_where(request.query_params)

@@ -1,0 +1,10 @@
+{
+  "1.16.0": {
+    "zh": ["介面可以切換繁體中文和英文", "安裝檔也有英文，左下角切換", "地名可以顯示英文", "改版時自動更新說明和介紹圖"],
+    "en": ["Use it in English or Traditional Chinese", "The installer speaks English too", "Place names in English", "Release notes and this image stay up to date"]
+  },
+  "1.15.0": {
+    "zh": ["每天定時把照片原封不動備份到指定的資料夾"],
+    "en": ["Back up your photos to a folder of your choice every day"]
+  }
+}

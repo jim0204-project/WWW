@@ -73,7 +73,7 @@ export async function personView(view, id) {
   const page = h('div', { class: 'page' },
     frozen(h('div', { class: 'p-hero' }, backBtn(),
       was ? h('img', { class: 'avatar', src: `/face/${was.cover}`, alt: '' }) : h('span', { class: 'avatar' }),
-      h('div', { class: 'grow' }, h('h1', {}, was ? was.name || '未命名的人物' : '載入中…'), h('div', { class: 'sub' }, was ? `出現在 ${num(was.count)} 張照片影片` : ' ')))),
+      h('div', { class: 'grow' }, h('h1', was?.name ? { translate: 'no' } : {}, was ? was.name || '未命名的人物' : '載入中…'), h('div', { class: 'sub' }, was ? `出現在 ${num(was.count)} 張照片影片` : ' ')))),
     gridSkeleton());
   view.replaceChildren(page);
   let grid = null, tab = 'media', alive = true, noticeOff = false;
@@ -118,7 +118,7 @@ export async function personView(view, id) {
 
     const hero = h('div', { class: 'p-hero' }, backBtn(),
       h('img', { class: 'avatar', src: p.cover ? `/face/${p.cover}` : '', alt: '' }),
-      h('div', { class: 'grow' }, h('h1', {}, p.name || '未命名的人物'), h('div', { class: 'sub' }, `出現在 ${num(p.count)} 張照片影片`)),
+      h('div', { class: 'grow' }, h('h1', p.name ? { translate: 'no' } : {}, p.name || '未命名的人物'), h('div', { class: 'sub' }, `出現在 ${num(p.count)} 張照片影片`)),
       h('div', { class: 'row' },
         h('button', { class: 'btn orange', onclick: rename, html: `${icon('edit')}${p.name ? '改名' : '命名'}` }),
         h('button', { class: 'btn', onclick: merge, html: `${icon('merge')}合併` }),

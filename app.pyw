@@ -79,6 +79,7 @@ def port_or_next() -> bool:
     """埠號被別的程式占用時，問要不要換一個空的。"""
     from www import remote
     from www.config import cfg
+    from www.lang import L
 
     if remote.port_free(PORT):
         return True
@@ -86,7 +87,8 @@ def port_or_next() -> bool:
     if DEV or QUIET or new is None:
         log.error("無法啟動：%d 埠已被其他程式使用", PORT)
         return False
-    if ctypes.windll.user32.MessageBoxW(None, f"{PORT} 埠已被其他程式使用。\n要改用 {new} 嗎？（之後可在「設定」更改）", APP_NAME, 0x24) != 6:
+    if ctypes.windll.user32.MessageBoxW(None, L(f"{PORT} 埠已被其他程式使用。\n要改用 {new} 嗎？（之後可在「設定」更改）",
+                                                     f"Port {PORT} is used by another program.\nUse {new} instead? (You can change it later in Settings.)"), APP_NAME, 0x24) != 6:
         return False
     cfg.set(port=new)
     remote.on_quit = lambda: os._exit(0)
@@ -109,6 +111,7 @@ def main() -> int:
 
     from www import backup, db, publish, remote, syncer
     from www.config import cfg, use_lib
+    from www.lang import L
     from www.scanner import scanners
     from www.server import serve_forever
 
@@ -128,7 +131,7 @@ def main() -> int:
     if not server.started:
         log.error("伺服器無法啟動（%d 埠可能被其他程式占用）", PORT)
         if not QUIET:
-            ctypes.windll.user32.MessageBoxW(None, f"無法啟動：{PORT} 埠已被其他程式使用。", APP_NAME, 0x10)
+            ctypes.windll.user32.MessageBoxW(None, L(f"無法啟動：{PORT} 埠已被其他程式使用。", f"WWW cannot start: port {PORT} is used by another program."), APP_NAME, 0x10)
         return 1
     log.info("%s 已啟動：%s", APP_NAME, url)
 

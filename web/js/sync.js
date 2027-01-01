@@ -143,7 +143,7 @@ export async function syncTab(body) {
         ? h('img', { class: 'th', loading: 'lazy', alt: '', src: `/api/sync/thumb/${it.n}?job=${job}${libId ? `&lib=${libId}` : ''}`, onerror: (e) => { e.target.style.visibility = 'hidden'; } })
         : h('span', { class: 'th vid', html: icon('video') });
       return h('label', { class: 'syncrow' }, b, th, h('span', { class: 'grow' },
-        h('b', {}, it.path),
+        h('b', { translate: 'no' }, it.path),
         t === 'changed' ? h('small', {}, `A：${fmtBytes(it.size)}・${when(it.mtime)}　B：${fmtBytes(it.dst_size)}・${when(it.dst_mtime)}`)
           : t === 'renamed' ? h('small', {}, `B 目前：${it.dst_path}`)
             : h('small', {}, `${fmtBytes(it.size)}・${when(it.mtime)}`),

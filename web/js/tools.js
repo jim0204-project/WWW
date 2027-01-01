@@ -1,5 +1,5 @@
 // 工具：整理資料夾（年 / 月 + 改名）、重複項目、大檔案
-import { h, icon, get, post, num, fmtBytes, fmtDur, fmtDateTime, toast, attempt, confirmDialog, emit, frozen, pageHead, segmented, stat, progress, spinCard, emptyBox } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, fmtDur, fmtDateTime, toast, attempt, confirmDialog, emit, frozen, pageHead, segmented, stat, progress, spinCard, emptyBox, locale } from './ui.js';
 import { openViewer, staticSource } from './viewer.js';
 import { syncTab } from './sync.js';
 import { datesTab, dateBatchView } from './dates.js';
@@ -40,8 +40,8 @@ async function organizeTab(body) {
  ├─ <b>11</b>
  │   └─ 2026_11_03_09_15.jpg
  └─ <b>12</b>
-     ├─ 2026_12_22_22_43.jpg          ← 這一分鐘只有一個檔案
-     ├─ 2026_12_24_19_05_01.jpg       ← 同一分鐘有多個檔案時加上 _01、_02 …
+     ├─ 2026_12_22_22_43.jpg          <span>← 這一分鐘只有一個檔案</span>
+     ├─ 2026_12_24_19_05_01.jpg       <span>← 同一分鐘有多個檔案時加上 _01、_02 …</span>
      ├─ 2026_12_24_19_05_02.mov
      └─ 2026_12_24_19_05_03.heic` }),
       h('ul', { class: 'sub', style: { margin: '12px 0 0', paddingLeft: '20px' } },
@@ -94,7 +94,7 @@ async function organizeTab(body) {
     try { s = await get('/api/organize/status'); } catch { timer = setTimeout(poll, 1500); return; }
     if (!alive) return;
     undoBtn.hidden = !s.last_batch || s.running;
-    if (s.last_batch && !s.running) undoBtn.title = `上次整理：${new Date(s.last_batch.ts * 1000).toLocaleString('zh-TW')}，共 ${s.last_batch.count} 個檔案`;
+    if (s.last_batch && !s.running) undoBtn.title = `上次整理：${new Date(s.last_batch.ts * 1000).toLocaleString(locale)}，共 ${s.last_batch.count} 個檔案`;
     if (s.running) {
       out.replaceChildren(h('div', { class: 'card' }, h('h2', {}, s.action === 'undo' ? '復原中…' : '整理中…'),
         h('p', {}, `${num(s.done)} / ${num(s.total)}`), progress(s.total ? s.done / s.total * 100 : 0)));
@@ -142,7 +142,7 @@ async function dupesTab(body) {
       return h('div', { class: `ditem ${on ? 'del' : it.id === g.keep ? 'keep' : ''}` },
         h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(g.items.map(toItem)), k, { oneFile: true, onDeleted: load }) },
           h('span', { class: `badge tag ${on ? 'red' : it.id === g.keep ? 'green' : 'gray'}` }, on ? '將刪除' : it.id === g.keep ? '建議保留' : '保留')),
-        h('div', { class: 'meta' }, h('b', { title: it.name }, it.name), h('div', { class: 'path', title: it.path }, it.path),
+        h('div', { class: 'meta' }, h('b', { title: it.name, translate: 'no' }, it.name), h('div', { class: 'path', title: it.path, translate: 'no' }, it.path),
           h('div', {}, `${fmtBytes(it.size)}${notes(it)}`), h('div', { class: 'sub' }, fmtDateTime(it.taken_at))),
         h('label', {}, pickBox(sel, it.id, () => { paint(it.id); drawBar(); }), '刪除這個'));
     };
@@ -205,7 +205,7 @@ async function largeTab(body) {
     const max = items.length ? items[0].size : 1;
     const rows = items.map((it, k) => h('div', { class: 'lrow' }, pickBox(sel, it.id, draw),
       h('div', { class: 'th', style: { backgroundImage: `url(/thumb/${it.id})` }, onclick: () => openViewer(staticSource(items.map(toItem)), k, { oneFile: true, onDeleted: () => load() }) }),
-      h('div', { style: { minWidth: 0 } }, h('b', { title: it.path }, it.name), h('small', {}, it.path), h('small', {}, `${fmtDateTime(it.taken_at)}${notes(it)}`)),
+      h('div', { style: { minWidth: 0 } }, h('b', { title: it.path, translate: 'no' }, it.name), h('small', { translate: 'no' }, it.path), h('small', {}, `${fmtDateTime(it.taken_at)}${notes(it)}`)),
       h('div', { class: 'sz' }, fmtBytes(it.size), h('i', { style: { width: `${Math.max(4, it.size / max * 84)}px` } }))));
     out.replaceChildren(
       h('div', { class: 'stats' }, stat(num(total), '個檔案'), stat(fmtBytes(totalSize), '總共佔用', 'green')),

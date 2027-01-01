@@ -1,5 +1,5 @@
 // 歷史上的今天：「時間」頁最上方的各年份卡片，以及依年份列出往年同一天的頁面
-import { h, icon, get, num, frozen } from './ui.js';
+import { h, icon, get, num, frozen, fmtMonthDay } from './ui.js';
 import { MediaGrid, filterBar } from './grid.js';
 import { openViewer } from './viewer.js';
 import { selectMode } from './select.js';
@@ -7,7 +7,7 @@ import { selectMode } from './select.js';
 const ymd = (d) => d.toLocaleDateString('sv-SE');                          // 這台裝置的日期 → 2026-12-29
 const today = () => ymd(new Date());
 const parse = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
-const label = (s) => { const d = parse(s); return `${d.getMonth() + 1}月${d.getDate()}日`; };
+const label = (s) => { const d = parse(s); return fmtMonthDay(d.getMonth() + 1, d.getDate()); };
 const HIDE = 'www.memories.hide';                                          // 這台裝置今天先收起來
 
 export function memoryStrip(status) {

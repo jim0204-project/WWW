@@ -9,6 +9,7 @@ from PIL import Image
 
 from . import remote
 from .config import APP_NAME, WEB, cfg
+from .lang import L
 
 log = logging.getLogger("www.tray")
 _icon = None
@@ -39,7 +40,7 @@ def run_tray(on_quit) -> None:
         if url and remote.serve_active():
             _open(url)
         else:
-            icon.notify(remote.serve_error or "Tailscale 尚未連線，無法開啟遠端網頁", APP_NAME)
+            icon.notify(remote.serve_error or L("Tailscale 尚未連線，無法開啟遠端網頁", "Tailscale is not connected, so the remote page cannot be opened"), APP_NAME)
 
     def show_qr(icon, item):
         _open(remote.local_url() + "/#/connect")
@@ -47,16 +48,16 @@ def run_tray(on_quit) -> None:
     def copy_url(icon, item):
         url = remote.remote_url()
         if url and remote.copy_to_clipboard(url):
-            icon.notify(f"已複製遠端網址\n{url}", APP_NAME)
+            icon.notify(L("已複製遠端網址", "Remote address copied") + f"\n{url}", APP_NAME)
         else:
-            icon.notify("Tailscale 尚未連線，沒有可複製的遠端網址", APP_NAME)
+            icon.notify(L("Tailscale 尚未連線，沒有可複製的遠端網址", "Tailscale is not connected, so there is no remote address to copy"), APP_NAME)
 
     def open_folder(icon, item, path: str | None = None):
         p = path or cfg.libraries()[0]["photo_dir"]
         if p and os.path.isdir(p):
             os.startfile(p)  # noqa: S606
         else:
-            icon.notify("尚未設定照片資料夾，請先在網頁的「設定」中指定", APP_NAME)
+            icon.notify(L("尚未設定照片資料夾，請先在網頁的「設定」中指定", "No photo folder set. Choose one in Settings on the web page"), APP_NAME)
             _open(remote.local_url() + "/#/settings")
 
     def quit_app(icon, item):
@@ -75,15 +76,15 @@ def run_tray(on_quit) -> None:
         return len(cfg.libraries()) > 1
 
     menu = pystray.Menu(
-        pystray.MenuItem("打開介面", open_ui, default=True),
-        pystray.MenuItem("打開遠端網頁（Tailscale）", open_remote),
-        pystray.MenuItem("手機掃描連線（QR code）", show_qr),
-        pystray.MenuItem("複製遠端網址", copy_url),
+        pystray.MenuItem(lambda i: L("打開介面", "Open WWW"), open_ui, default=True),
+        pystray.MenuItem(lambda i: L("打開遠端網頁（Tailscale）", "Open remote page (Tailscale)"), open_remote),
+        pystray.MenuItem(lambda i: L("手機掃描連線（QR code）", "Connect your phone (QR code)"), show_qr),
+        pystray.MenuItem(lambda i: L("複製遠端網址", "Copy remote address"), copy_url),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("開啟照片資料夾", lambda icon, item: open_folder(icon, item), visible=lambda i: not many(i)),
-        pystray.MenuItem("開啟照片資料夾", pystray.Menu(folder_items), visible=many),
+        pystray.MenuItem(lambda i: L("開啟照片資料夾", "Open photo folder"), lambda icon, item: open_folder(icon, item), visible=lambda i: not many(i)),
+        pystray.MenuItem(lambda i: L("開啟照片資料夾", "Open photo folder"), pystray.Menu(folder_items), visible=many),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("結束 WWW", quit_app),
+        pystray.MenuItem(lambda i: L("結束 WWW", "Quit WWW"), quit_app),
     )
     icon = pystray.Icon("www_shidiren", icon_img, f"{APP_NAME}　When · Where · Who", menu)
     global _icon

@@ -172,6 +172,7 @@ class Geocoder:
         self._pending: set[str] = set()
         self._state: dict[str, dict] = {}
         self._cache: dict[tuple[int, int], dict | None] = {}
+        self._en: dict[str, list[str]] | None = None          # 地名的英文（english.json）
 
     # ------------------------------------------------------------ 基礎資料
     def _build_base(self):
@@ -262,8 +263,8 @@ class Geocoder:
                         self._packs[pack["cc"]] = pack
                 except Exception:  # noqa: BLE001
                     continue
-            # 內建的台灣地名包（setup_assets 已下載 TW.txt）
-            if "TW" not in self._packs and (GEO / "TW.txt").exists():
+            # 內建的台灣地名包（setup_assets 已下載 TW.txt）；舊的沒有英文名，重做一次
+            if "en" not in self._packs.get("TW", {}) and (GEO / "TW.txt").exists():
                 try:
                     with open(GEO / "TW.txt", encoding="utf-8") as f:
                         self._save_pack(self._build_pack("TW", f, None))
@@ -382,7 +383,8 @@ class Geocoder:
         country = COUNTRY_ZH.get(cc) or (zh(country_gid, phrases=True) if country_gid else None) \
             or self._countries.get(cc, (cc, ""))[0]
         return {"v": PACK_VERSION, "cc": cc, "country": country, "vec": _unit(lats, lons),
-                "idx": np.array(idx, dtype=np.int32), "labels": list(labels), "built": time.time()}
+                "idx": np.array(idx, dtype=np.int32), "labels": list(labels), "built": time.time(),
+                "en": {(len(k) == rl, zh_): adm[k][1] for k, zh_ in names.items() if zh_ and k in adm}}
 
     def install(self, cc: str) -> bool:
         """下載並安裝某個國家 / 地區的地名包。只會送出國家代碼。"""
@@ -431,6 +433,52 @@ class Geocoder:
 
     def country_name(self, cc: str) -> str:
         return self._packs.get(cc, {}).get("country") or COUNTRY_ZH.get(cc) or self._countries.get(cc, (cc, ""))[0]
+
+    def english(self, rows: list[tuple[str, str, str, str]]) -> dict[str, str]:
+        """(國碼, 國家, 區域, 城鎮) → {中文: 英文}。找不到英文的不列入。"""
+        self.load()
+        file = GEO / "english.json"
+        with self._lock:
+            if self._en is None:
+                try:
+                    self._en = json.loads(file.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    self._en = {}
+            for cc in {r[0] for r in rows if r[0] in self._packs and "en" not in self._packs[r[0]]}:
+                self._want(cc)                       # 舊的地名包沒有英文名：下次掃描時重新下載
+            # 找過的記起來；地名包後來有了英文名才重找一次
+            need = {k: (cc, region, city) for cc, _, region, city in rows
+                    if (k := f"{cc}|{region}|{city}|{int('en' in self._packs.get(cc, {}))}") not in self._en}
+            if need:
+                self._en.update(self._find_english(need))
+                with suppress(OSError):
+                    file.write_text(json.dumps(self._en, ensure_ascii=False), encoding="utf-8")
+            out: dict[str, str] = {}
+            for cc, country, region, city in rows:
+                r, c = self._en[f"{cc}|{region}|{city}|{int('en' in self._packs.get(cc, {}))}"]
+                for zh, en in ((country, self._countries.get(cc, ("",))[0]), (region, r), (city, c)):
+                    if zh and en and zh != en:
+                        out.setdefault(zh, en)
+            return out
+
+    def _find_english(self, need: dict[str, tuple[str, str, str]]) -> dict[str, list[str]]:
+        admin1 = {}
+        with suppress(OSError):
+            for line in (GEO / "admin1CodesASCII.txt").read_text(encoding="utf-8").splitlines():
+                p = line.split("\t")
+                admin1.setdefault((p[0].split(".")[0], self._admin1_names().get(p[0]) if p[0].split(".")[0] in REGION_ZH else p[1]), p[1])
+        cities, want = {}, {(cc, city) for cc, _, city in need.values() if _has_han(city)}
+        ccs = {cc for cc, _ in want}
+        with suppress(OSError), open(GEO / "cities1000.txt", encoding="utf-8") as f:
+            for line in f:
+                r = line.split("\t", 9)
+                if r[8] in ccs and (k := (r[8], _pick_han(r[3]))) in want:
+                    cities.setdefault(k, r[1])
+        out = {}
+        for k, (cc, region, city) in need.items():
+            pack = self._packs.get(cc, {}).get("en", {})
+            out[k] = [pack.get((True, region)) or admin1.get((cc, region), ""), pack.get((False, city)) or cities.get((cc, city), "")]
+        return out
 
     def _want(self, cc: str) -> None:
         if not cfg.get("geo_auto_download"):

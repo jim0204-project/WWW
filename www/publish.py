@@ -1,6 +1,6 @@
 """程式碼備份到 GitHub、自動重做安裝檔。只有「原始的那一份」（有 .git 的資料夾）才會動作，安裝出來的電腦不會。
 
-程式碼有變動 → 重做安裝檔 → 記錄一個版本（commit）→ 有設定 GitHub 就上傳。
+程式碼有變動 → 更新說明與介紹圖 → 重做安裝檔 → 記錄一個版本（commit）→ 有設定 GitHub 就上傳。
 照片、資料庫、模型、設定都在 data\\，被 .gitignore 排除；只上傳 ALLOW 列出的位置與檔案種類，
 上傳前再檢查一次沒有混進私人資料。倉庫是公開的話，要使用者在設定頁確認過才會上傳。
 """
@@ -28,8 +28,9 @@ BUILD_INFO = ROOT / "installer" / "build.json"
 URL = re.compile(r"^(?:https://)?(?:www\.)?github\.com/([A-Za-z0-9-]{1,39})/([A-Za-z0-9._-]{1,100}?)(?:\.git)?/?$")
 MAX_FILE = 20 * 1024 * 1024
 # 放在專案資料夾裡的其他東西（照片、文件…）一律不上傳
-ALLOW = (".gitignore", ".gitattributes", "README.md", "app.pyw", "start.bat", "requirements.txt", "時地人安裝檔.exe",
+ALLOW = (".gitignore", ".gitattributes", "README.md", "README.en.md", "LICENSE", "docs", "app.pyw", "start.bat", "requirements.txt", "時地人安裝檔.exe",
          "www", "web", "tools", "assets", "installer")
+INTRO = ("docs/intro.zh-TW.png", "docs/intro.en.png")        # 介紹圖：由 tools/build_intro.py 畫出來的，沒有用到照片
 TEXT = (".py", ".pyw", ".js", ".css", ".html", ".md", ".txt", ".json", ".bat", ".cs", ".webmanifest", ".manifest", ".svg", "")
 
 _lock = threading.Lock()
@@ -149,7 +150,7 @@ def check_private(files: list[str]) -> list[str]:
         if not p.is_file():
             continue
         ext = p.suffix.lower()
-        if not (ext in TEXT or f == EXE.name or f.startswith("web/icons/") and ext in (".png", ".ico") or f.startswith("assets/models/") and ext == ".npz"):
+        if not (ext in TEXT or f == EXE.name or f in INTRO or f.startswith("web/icons/") and ext in (".png", ".ico") or f.startswith("assets/models/") and ext == ".npz"):
             bad.append(f"{f}（不該上傳的檔案）")
         elif p.stat().st_size > MAX_FILE:
             bad.append(f"{f}（檔案太大）")
@@ -162,8 +163,13 @@ def check_private(files: list[str]) -> list[str]:
 
 def commit() -> bool:
     """有變動就重做安裝檔並記錄一個版本。"""
-    from tools import build_installer
+    from tools import build_installer, build_intro, i18n
 
+    lack = i18n.missing()
+    if lack:
+        raise RuntimeError(f"還有 {len(lack)} 條文字沒有英文，先不上傳：{'、'.join(lack[:3])}")
+    state["message"] = "重畫介紹圖"
+    build_intro.build_if_changed()                           # 說明的更新內容、中英文介紹圖；要在做安裝檔之前
     state["message"] = "重做安裝檔"
     build_installer.build_if_changed()
     git("add", "-A", "--", *(a for a in ALLOW if (ROOT / a).exists() or git("ls-files", "--", a)))
@@ -173,7 +179,7 @@ def commit() -> bool:
     bad = check_private(names)
     if bad:
         git("reset", "-q", check=False)
-        raise RuntimeError("為了保護隱私，先不上傳：" + "、".join(bad[:5]))
+        raise RuntimeError(f"為了保護隱私，先不上傳：{'、'.join(bad[:5])}")
     git("commit", "-q", "-m", f"版本 {__version__}：更新 {len(names)} 個檔案")
     log.info("已記錄版本 %s（%d 個檔案）", __version__, len(names))
     return True

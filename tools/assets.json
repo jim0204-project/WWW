@@ -5,6 +5,7 @@
     {
       "id": "face-detect", "name": "人臉偵測模型 YuNet", "size": "0.2 MB",
       "why": "找出照片裡的人臉", "without": "人物功能不能用",
+      "en": {"name": "Face detection model YuNet", "why": "Finds faces in photos", "without": "the Who page will not work"},
       "page": "https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet",
       "files": [{
         "url": "https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
@@ -15,6 +16,7 @@
     {
       "id": "face-id", "name": "人臉辨識模型 ArcFace", "size": "275 MB",
       "why": "把同一個人分在一起（InsightFace，僅限非商業用途）", "without": "人物功能不能用",
+      "en": {"name": "Face recognition model ArcFace", "why": "Groups photos of the same person (InsightFace, non-commercial use only)", "without": "the Who page will not work"},
       "page": "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip",
       "files": [{
         "url": "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip",
@@ -26,6 +28,7 @@
     {
       "id": "category", "name": "分類模型 CLIP", "size": "329 MB",
       "why": "分出截圖、收據、美食、風景…", "without": "分類功能不能用",
+      "en": {"name": "Photo type model CLIP", "why": "Sorts screenshots, receipts, food, scenery…", "without": "sorting by type will not work"},
       "page": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model.onnx",
       "files": [{
         "url": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model.onnx",
@@ -36,6 +39,7 @@
     {
       "id": "places", "name": "離線地名資料 GeoNames", "size": "13 MB",
       "why": "cities1000.zip、TW.zip、admin1CodesASCII.txt、countryInfo.txt", "without": "照片不會顯示地名",
+      "en": {"name": "Offline place names GeoNames", "why": "cities1000.zip, TW.zip, admin1CodesASCII.txt, countryInfo.txt", "without": "photos will not show place names"},
       "page": "https://download.geonames.org/export/dump/",
       "files": [
         {"url": "https://download.geonames.org/export/dump/cities1000.zip", "member": "cities1000.txt", "dest": "data/geo/cities1000.txt", "min": 10000000},

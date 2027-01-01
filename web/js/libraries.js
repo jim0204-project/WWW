@@ -13,7 +13,7 @@ export function pickFolder(current, title = '選擇照片資料夾') {
       list.replaceChildren(
         d.path ? h('button', { onclick: () => go(d.parent || ''), html: `${icon('back')}<span>上一層</span>` }) : null,
         (d.quick || []).map((q) => h('button', { onclick: () => go(q.path), html: `${icon('folder')}<span><b>${q.name}</b>　<small class="sub">${q.path}</small></span>` })),
-        d.dirs.map((x) => h('button', { onclick: () => go(x.path) }, h('span', { html: icon('folder'), style: { display: 'flex' } }), x.name)),
+        d.dirs.map((x) => h('button', { onclick: () => go(x.path) }, h('span', { html: icon('folder'), style: { display: 'flex' } }), h('span', { translate: 'no' }, x.name))),
         d.path && !d.dirs.length ? h('div', { class: 'sub', style: { padding: '12px' } }, '（這裡沒有子資料夾）') : null);
     });
     modal({

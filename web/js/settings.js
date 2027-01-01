@@ -1,5 +1,6 @@
 // 設定、遠端連線（QR code）
-import { h, icon, get, post, num, fmtBytes, toast, attempt, emit, frozen, confirmDialog, pageHead, stat, switchBox, setRow } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, toast, attempt, emit, frozen, confirmDialog, pageHead, stat, switchBox, setRow, segmented, locale, en } from './ui.js';
+import { lang, setLang } from './i18n.js';
 import { backupCard, publishCard, portRow } from './system.js';
 import { browseBtn, usersCard } from './libraries.js';
 
@@ -100,6 +101,13 @@ export async function settingsView(view) {
           h('button', { class: 'btn blue', onclick: () => save(input.value.trim()) }, '儲存')),
         st.photo_dir && !st.dir_ok ? h('p', {}, h('span', { class: 'badge red' }, '找不到資料夾'), ' 可能是外接硬碟未連接；重新連接後會自動恢復。') : null),
 
+      h('div', { class: 'card' }, h('h2', {}, '語言'),
+        setRow(h('span', { translate: 'no' }, '語言 Language'), '這台裝置的顯示語言。在這台電腦上更改時，系統匣選單也會一起換。',
+          h('div', { translate: 'no' }, segmented([['zh', '繁體中文'], ['en', 'English']], lang, async (v) => {
+            if (['127.0.0.1', 'localhost'].includes(location.hostname)) await attempt(() => post('/api/settings', { lang: v }));
+            setLang(v);
+          })))),
+
       usersCard(st, () => { emit('status-refresh'); draw(); }),
 
       h('div', { class: 'card' },
@@ -109,7 +117,7 @@ export async function settingsView(view) {
           stat(num(c.named), `已命名人物（共 ${num(c.persons)} 位、${num(c.faces)} 張臉）`, 'orange'), stat(fmtBytes(c.bytes), '總容量')),
         h('div', { class: 'row' },
           h('button', { class: 'btn', html: `${icon('refresh')}立即重新掃描`, onclick: (e) => rescan(e.currentTarget) }),
-          h('span', { class: 'sub' }, st.scan.last_check ? `上次檢查：${new Date(st.scan.last_check * 1000).toLocaleString('zh-TW')}，新增 ${num(st.scan.last_added)} 個` : `${st.scan.message || ''}`)),
+          h('span', { class: 'sub' }, st.scan.last_check ? `上次檢查：${new Date(st.scan.last_check * 1000).toLocaleString(locale)}，新增 ${num(st.scan.last_added)} 個` : `${st.scan.message || ''}`)),
         h('div', { class: 'setrow', style: { marginTop: '10px' } }, h('div', { class: 'grow' }, h('b', {}, '自動偵測新檔案'), h('p', {}, '每隔這段時間檢查資料夾有沒有新增、刪除或搬移的檔案，所有使用者共用。')),
           h('select', { class: 'input', style: { width: 'auto' }, 'aria-label': '自動偵測間隔', onchange: async (e) => {
             if (!await attempt(async () => { await post('/api/settings', { rescan_minutes: Number(e.target.value) }); toast('已儲存', 'ok'); })) draw();
@@ -122,7 +130,7 @@ export async function settingsView(view) {
         h('h2', {}, '功能'),
         setRow('人臉辨識', st.features.faces ? '在這台電腦上分析照片裡的人臉並自動分類，不會上傳到任何地方。' : (st.features.faces_error || '尚未下載人臉模型。'),
           switchBox(st.settings.faces_enabled, (v) => post('/api/settings', { faces_enabled: v }).then(() => toast(v ? '已開啟人臉辨識' : '已關閉人臉辨識')))),
-        setRow('自動補上新國家 / 地區的地名', `照片出現在還沒有地名資料的國家時，自動從公開地名資料庫 GeoNames 下載該國地名（只會送出國家代碼，不會送出照片座標）。目前已有：${st.geo_packs.map((p) => p.country).join('、') || '無'}`,
+        setRow('自動補上新國家 / 地區的地名', `照片出現在還沒有地名資料的國家時，自動從公開地名資料庫 GeoNames 下載該國地名（只會送出國家代碼，不會送出照片座標）。目前已有：${st.geo_packs.map((p) => (en ? new Intl.DisplayNames(['en'], { type: 'region' }).of(p.cc) : p.country)).join(en ? ', ' : '、') || '無'}`,
           switchBox(st.settings.geo_auto_download, (v) => post('/api/settings', { geo_auto_download: v }).then(() => toast(v ? '已開啟' : '已關閉')))),
         setRow('歷史上的今天', '在「時間」頁最上方顯示往年同一天的照片影片。',
           switchBox(st.settings.memories, (v) => post('/api/settings', { memories: v }).then(() => { toast(v ? '已開啟' : '已關閉'); emit('status-refresh'); }))),

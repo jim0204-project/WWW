@@ -1,4 +1,7 @@
 // 共用小工具：API、DOM、圖示、對話框、格式化
+import { en, locale, place } from './i18n.js';
+export { en, locale, place };
+
 const ICONS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17.5" cy="9" r="2.6"/><path d="M17.5 14.2c2.3.2 3.7 1.7 4.1 4.3"/>',
@@ -121,9 +124,15 @@ export const post = (path, body) => api(path, { method: 'POST', headers: { 'Cont
 
 // ---------------- 格式化
 const WD = ['週日', '週一', '週二', '週三', '週四', '週五', '週六'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const fmtMonth = (m) => (en ? MON[m - 1] : `${m}月`);
+export const fmtYear = (y) => (en ? `${y}` : `${y}年`);
+export const fmtYearMonth = (y, m) => (en ? `${MON[m - 1]} ${y}` : `${y}年${m}月`);
+export const fmtMonthDay = (m, d) => (en ? `${MON[m - 1]} ${d}` : `${m}月${d}日`);
 export function fmtDay(d) {               // 'YYYY-MM-DD'
   const [y, m, dd] = d.split('-').map(Number);
-  return `${y}年${m}月${dd}日 ${WD[new Date(y, m - 1, dd).getDay()]}`;
+  const date = new Date(y, m - 1, dd);
+  return en ? date.toLocaleDateString(locale, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' }) : `${y}年${m}月${dd}日 ${WD[date.getDay()]}`;
 }
 export function fmtDateTime(s) {          // 'YYYY-MM-DD HH:MM:SS'
   if (!s) return '';
@@ -143,18 +152,18 @@ export function fmtDur(s) {
   const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
   return hh ? `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${mm}:${String(ss).padStart(2, '0')}`;
 }
-export const num = (n) => Number(n || 0).toLocaleString('zh-TW');
+export const num = (n) => Number(n || 0).toLocaleString(locale);
 export function placeName(p) {
   if (!p) return '';
   const parts = [p.country];
   if (p.region && p.region !== p.country) parts.push(p.region);
   if (p.city && p.city !== p.region) parts.push(p.city);
-  return parts.filter(Boolean).join(' ');
+  return en ? parts.filter(Boolean).map(place).reverse().join(', ') : parts.filter(Boolean).join(' ');
 }
 /** 電腦時間（秒）→「2026/12/24 19:05」；pad：月日補成兩位數，排在清單裡才會對齊 */
 export function fmtStamp(t, pad = false) {
   const md = pad ? '2-digit' : 'numeric';
-  return new Date(t * 1000).toLocaleString('zh-TW', { year: 'numeric', month: md, day: md, hour: '2-digit', minute: '2-digit', hour12: false });
+  return new Date(t * 1000).toLocaleString(en ? 'en-CA' : 'zh-TW', { year: 'numeric', month: md, day: md, hour: '2-digit', minute: '2-digit', hour12: false });
 }
 export const isMobile = () => matchMedia('(max-width: 860px)').matches;
 
@@ -273,7 +282,7 @@ export function segmented(options, value, pick) {
 
 /** 人物頭像（人物清單、挑選人物共用） */
 export const personCard = (p, onclick, unnamed = h('span', { class: 'unnamed' }, '未命名'), attrs = {}) => h('div', { ...attrs, class: `person ${p.name ? 'named' : ''} ${attrs.class || ''}`, onclick },
-  h('img', { class: 'avatar', src: `/face/${p.cover}`, loading: 'lazy', alt: '' }), p.name ? h('b', {}, p.name) : unnamed, h('small', {}, `${num(p.count)} 張`));
+  h('img', { class: 'avatar', src: `/face/${p.cover}`, loading: 'lazy', alt: '' }), p.name ? h('b', { translate: 'no' }, p.name) : unnamed, h('small', {}, `${num(p.count)} 張`));
 
 /** 點選取：按住 Shift 選取從上次點的那個到這個的一整段。ids：畫面上的順序 */
 export function rangeSelect(sel, ids, i, last, shift) {
