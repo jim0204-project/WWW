@@ -148,7 +148,9 @@ async function poll() {
   if (!st.photo_dir) card.innerHTML = '<b>尚未設定資料夾</b><br>到「設定」選擇照片資料夾';
   else if (busy) card.innerHTML = `<b>${label}</b><br>${s.total ? `${num(s.done)} / ${num(s.total)}` : `${num(s.done)} 個檔案`}<div class="bar"><i style="width:${pct}%"></i></div>`;
   else card.innerHTML = `<b>${num(st.counts.total)} 個項目</b><br>照片 ${num(st.counts.images)}・影片 ${num(st.counts.videos)}${st.counts.copies ? `<br>重複的 ${num(st.counts.copies)} 份不顯示` : ''}${s.error ? `<br><span style="color:#FFB27A">${s.error}</span>` : ''}`;
-  document.getElementById('topbar-scan').innerHTML = busy ? `<span class="spinner"></span>${label}${s.total ? ` ${Math.round(pct)}%` : ''}` : '';
+  document.getElementById('topbar-bar').style.width = busy ? `${pct}%` : '0';       // 手機：頂端列下緣的細線；文字在設定頁
+  const line = document.getElementById('scan-line');
+  if (line) line.innerHTML = busy ? `<span class="spinner"></span>${label}${s.total ? ` ${Math.round(pct)}%` : ''}` : '';
   // 資料有變動（新增 / 刪除 / 掃描告一段落）時通知各頁面重新整理
   const key = `${st.counts.total}|${st.counts.copies}|${st.photo_dir}|${busy ? '' : st.counts.faces}`;
   if (lastKey && key !== lastKey) emit('library-changed');
@@ -160,6 +162,16 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) poll
 
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 window.addEventListener('unhandledrejection', (e) => { if (e.reason && e.reason.message) toast(e.reason.message, 'err'); });
+
+// 手機頂端列的搜尋框：每一頁都在，點一下就到搜尋頁（鍵盤不會收掉）
+document.getElementById('topback').innerHTML = icon('back');
+document.getElementById('topsearch-ic').innerHTML = icon('search');
+document.getElementById('topsearch').addEventListener('submit', (e) => { e.preventDefault(); document.activeElement?.blur(); });
+for (const type of ['focus', 'input']) document.getElementById('topsearch-q').addEventListener(type, () => {
+  if (location.hash.startsWith('#/search')) return;
+  document.getElementById('topback').href = location.hash || '#/when';          // 返回時回到原本那一頁
+  location.hash = '#/search';
+});
 
 drawNav('when');
 poll().then(route);

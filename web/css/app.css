@@ -392,8 +392,22 @@ body[data-section="category"] { --accent: #6374F0; --accent-soft: #ECEEFE; }
   .topbar { display: flex; align-items: center; gap: 10px; background: var(--navy); color: #fff; padding: calc(8px + var(--sat)) 14px 8px; min-height: calc(var(--top-h) + var(--sat)); }
   .topbar img { border-radius: 8px; }
   .topbar b { font-size: 17px; letter-spacing: .06em; flex: 1; }
-  .topbar-scan { font-size: 11.5px; color: #B8C2E4; display: flex; align-items: center; gap: 6px; }
-  .topbar-scan .spinner { width: 14px; height: 14px; border-width: 2px; border-color: rgba(255, 255, 255, .25); border-top-color: var(--orange); }
+  .topbar b { flex: none; }
+  .topbar-bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--orange); transition: width .4s; }
+  .topsearch { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+  .topsearch label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; height: 36px; padding: 0 10px; border-radius: 18px; background: rgba(255, 255, 255, .13); }
+  .topsearch label span { display: flex; color: #B8C2E4; } .topsearch label svg.ic { width: 17px; height: 17px; }
+  .topsearch input { flex: 1; min-width: 0; width: 100%; border: 0; outline: 0; background: none; color: #fff; font: inherit; font-size: 16px; padding: 0; appearance: none; -webkit-appearance: none; }
+  .topsearch input::placeholder { color: #B8C2E4; opacity: 1; }
+  .topsearch input::-webkit-search-cancel-button { filter: brightness(0) invert(.85); }
+  .topback { display: none; width: 36px; height: 36px; place-items: center; color: #fff; margin-left: -8px; }
+  .searching .topback { display: grid; }
+  .searching .topbar > img, .searching .topbar > b, .searching .topbar > .lib-btn { display: none; }
+  .searching .topsearch label { background: #fff; } .searching .topsearch input { color: var(--ink); }
+  .searching .topsearch label span { color: var(--ink-3); } .searching .topsearch input::placeholder { color: var(--ink-3); }
+  .searching .topsearch input::-webkit-search-cancel-button { filter: none; }
+  .searchbox, .searchbar { display: none; }
+  .scanline { display: flex; align-items: center; gap: 6px; } .scanline .spinner { width: 14px; height: 14px; border-width: 2px; }
   .tabbar { display: grid; grid-template-columns: repeat(6, 1fr); background: #fff; border-top: 1px solid var(--line); padding-bottom: var(--sab); }
   .tabbar a { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: var(--tab-h); color: var(--ink-3); font-size: 11px; font-weight: 700; }
   .tabbar a svg.ic { width: 23px; height: 23px; }
@@ -561,13 +575,16 @@ body[data-section="category"] { --accent: #6374F0; --accent-soft: #ECEEFE; }
 }
 
 /* 搜尋 */
+.scanline:empty { display: none; }
+@media (min-width: 861px) { .scanline { display: none; } }
 .headacts { flex-wrap: nowrap; flex: none; }
 .page-head:has(> .headacts) { flex-wrap: nowrap; }
-.searchbox { display: inline-flex; align-items: center; gap: 8px; height: 38px; width: 270px; padding: 0 13px; border: 1px solid var(--line); border-radius: 19px; background: #fff; color: var(--ink-3); font-size: 13.5px; }
+@media (min-width: 861px) { .searchbox { display: inline-flex; } .searchbar { display: flex; } }
+.searchbox { align-items: center; gap: 8px; height: 38px; width: 270px; padding: 0 13px; border: 1px solid var(--line); border-radius: 19px; background: #fff; color: var(--ink-3); font-size: 13.5px; }
 .searchbox svg.ic { width: 18px; height: 18px; flex: none; }
 .searchbox span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .searchbox:hover { border-color: #C3CCE3; }
-.searchbar { display: flex; gap: 10px; align-items: center; }
+.searchbar { gap: 10px; align-items: center; }
 .searchbar .input { height: 44px; border-radius: 22px; padding: 0 18px; font-size: 16px; }
 .searchbar .btn { flex: none; }
 .searchrow { justify-content: space-between; flex-wrap: nowrap; }
@@ -580,8 +597,6 @@ body[data-section="category"] { --accent: #6374F0; --accent-soft: #ECEEFE; }
 .searchtips p { margin: 0 0 14px; }
 .ocrtext { margin: 0; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: inherit; font-size: 13.5px; line-height: 1.55; background: var(--canvas); border-radius: 10px; padding: 10px 12px; user-select: text; -webkit-user-select: text; }
 @media (max-width: 760px) {
-  .searchbox { width: 40px; height: 40px; padding: 0; justify-content: center; border-radius: 10px; color: var(--ink); }
-  .searchbox span { display: none; }
   .searchrow { gap: 8px; }
   .searchtabs .tab { padding: 0 10px; font-size: 13px; }
   .searchtabs .tab span:first-child { display: none; }

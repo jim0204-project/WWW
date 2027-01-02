@@ -4,7 +4,7 @@ import { MediaGrid, filterBar, filterParams } from './grid.js';
 import { openViewer } from './viewer.js';
 import { selectMode } from './select.js';
 
-/** 「時間」頁上方的搜尋框（手機上只有放大鏡） */
+/** 「時間」頁上方的搜尋框（手機用頂端列那一個） */
 export const searchBox = () => h('a', { class: 'searchbox', href: '#/search', 'aria-label': '搜尋', html: icon('search') }, h('span', {}, '搜尋帳號、文字、狗、汽車…'));
 
 const TRY = en ? ['transfer', 'invoice', 'dog', 'white car', 'birthday cake', 'sunset'] : ['轉帳', '發票', '狗', '白色汽車', '生日蛋糕', '夕陽'];
@@ -12,13 +12,14 @@ const TRY = en ? ['transfer', 'invoice', 'dog', 'white car', 'birthday cake', 's
 export async function searchView(view, params) {
   let q = (params.q || '').trim(), tab = params.in === 'look' || params.in === 'text' ? params.in : '', info = null, no = 0, timer = 0, typing = 0, alive = true;
   const filters = {};
+  const top = document.getElementById('topsearch-q'), off = new AbortController();      // 手機頂端列的搜尋框
   const input = h('input', { class: 'input', type: 'search', value: q, placeholder: '帳號、文字、狗、白色汽車…', enterkeyhint: 'search', autocomplete: 'off', 'aria-label': '搜尋' });
   const selBtn = h('button', { class: 'btn' }), selBar = h('div', { class: 'stickybar' });
   const tabs = h('div', { class: 'tabs searchtabs' }), note = h('p', { class: 'sub searchnote' }), start = h('div');
   const bar = filterBar({ filters, onChange: () => { picking.stop(); run(false); } });
   const row = h('div', { class: 'row searchrow' }, tabs, selBtn);
   const page = h('div', { class: 'page' }, frozen(
-    h('form', { class: 'searchbar', onsubmit: (e) => { e.preventDefault(); input.blur(); go(); } },
+    h('form', { class: 'searchbar', onsubmit: (e) => { e.preventDefault(); input.blur(); go(input.value); } },
       h('a', { class: 'btn icon', href: '#/when', 'aria-label': '返回', html: icon('back') }), input),
     row, bar.el), note, start);
   view.replaceChildren(page);
@@ -29,15 +30,20 @@ export async function searchView(view, params) {
   page.append(selBar);
   const picking = selectMode({ grid, button: selBtn, bar: selBar });
 
-  function go() {
+  function go(text) {
     clearTimeout(typing);
-    const v = input.value.trim();
-    if (v === q) return;
-    q = v; tab = '';
+    for (const i of [input, top]) if (i.value !== text) i.value = text;
+    if (text.trim() === q) return;
+    q = text.trim(); tab = '';
     picking.stop(); run(true);
   }
-  input.addEventListener('input', (e) => { clearTimeout(typing); if (!e.isComposing) typing = setTimeout(go, 600); });
-  input.addEventListener('compositionend', () => { clearTimeout(typing); typing = setTimeout(go, 600); });
+  for (const i of [input, top]) {
+    const later = () => { clearTimeout(typing); typing = setTimeout(() => go(i.value), 600); };
+    i.addEventListener('input', (e) => { clearTimeout(typing); if (!e.isComposing) later(); }, { signal: off.signal });
+    i.addEventListener('compositionend', later, { signal: off.signal });
+  }
+  top.form.addEventListener('submit', () => go(top.value), { signal: off.signal });
+  document.body.classList.add('searching');
 
   function draw() {
     const on = !!q && !!info;
@@ -82,9 +88,9 @@ export async function searchView(view, params) {
 
   start.append(h('div', { class: 'searchtips' },
     h('p', {}, '輸入圖片裡的字，例如轉帳截圖的帳號、末五碼、金額或姓名；也可以輸入照片裡的東西。'),
-    h('div', { class: 'row' }, TRY.map((t) => h('button', { class: 'pill', translate: 'no', onclick: () => { input.value = t; go(); } }, t)))));
+    h('div', { class: 'row' }, TRY.map((t) => h('button', { class: 'pill', translate: 'no', onclick: () => go(t) }, t)))));
   draw();
-  if (q) await run(true);
-  else { input.focus(); load().then((ok) => { if (ok) draw(); }); }
-  return () => { alive = false; clearTimeout(timer); clearTimeout(typing); grid.destroy(); };
+  if (q) { top.value = q; await run(true); }
+  else { if (top.value.trim()) go(top.value); else input.focus(); load().then((ok) => { if (ok) draw(); }); }
+  return () => { alive = false; off.abort(); top.value = ''; top.blur(); document.body.classList.remove('searching'); clearTimeout(timer); clearTimeout(typing); grid.destroy(); };
 }

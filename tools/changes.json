@@ -1,4 +1,8 @@
 {
+  "1.17.1": {
+    "zh": ["手機搜尋框固定在頂端，每一頁都能搜", "處理進度改成頂端的細線"],
+    "en": ["Search box stays at the top on phones", "Progress is now a thin line at the top"]
+  },
   "1.17.0": {
     "zh": ["搜尋圖片裡的文字：帳號、金額、姓名", "搜尋照片內容：狗、白色汽車", "看照片時可以複製圖片裡的文字"],
     "en": ["Search the text inside pictures", "Search what photos show, like “dog”", "Copy the text found in a picture"]

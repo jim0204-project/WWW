@@ -11,6 +11,11 @@ All analysis happens on your computer. Your photos are not uploaded anywhere.
 ## What’s new
 
 <!-- changes -->
+**1.17.1**
+
+- Search box stays at the top on phones
+- Progress is now a thin line at the top
+
 **1.17.0**
 
 - Search the text inside pictures
@@ -23,10 +28,6 @@ All analysis happens on your computer. Your photos are not uploaded anywhere.
 - The installer speaks English too
 - Place names in English
 - Release notes and this image stay up to date
-
-**1.15.0**
-
-- Back up your photos to a folder of your choice every day
 <!-- /changes -->
 
 ## Download and install

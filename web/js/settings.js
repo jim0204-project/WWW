@@ -117,6 +117,7 @@ export async function settingsView(view) {
           stat(num(c.named), `已命名人物（共 ${num(c.persons)} 位、${num(c.faces)} 張臉）`, 'orange'), stat(fmtBytes(c.bytes), '總容量')),
         h('div', { class: 'row' },
           h('button', { class: 'btn', html: `${icon('refresh')}立即重新掃描`, onclick: (e) => rescan(e.currentTarget) }),
+          h('span', { class: 'sub scanline', id: 'scan-line' }),
           h('span', { class: 'sub' }, st.scan.last_check ? `上次檢查：${new Date(st.scan.last_check * 1000).toLocaleString(locale)}，新增 ${num(st.scan.last_added)} 個` : `${st.scan.message || ''}`)),
         h('div', { class: 'setrow', style: { marginTop: '10px' } }, h('div', { class: 'grow' }, h('b', {}, '自動偵測新檔案'), h('p', {}, '每隔這段時間檢查資料夾有沒有新增、刪除或搬移的檔案，所有使用者共用。')),
           h('select', { class: 'input', style: { width: 'auto' }, 'aria-label': '自動偵測間隔', onchange: async (e) => {

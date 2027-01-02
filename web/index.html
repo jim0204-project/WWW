@@ -32,8 +32,12 @@
   <header class="topbar">
     <img src="/static/icons/icon.svg" alt="" width="30" height="30">
     <b id="topbar-title">時地人</b>
-    <span class="topbar-scan" id="topbar-scan"></span>
+    <form class="topsearch" id="topsearch" role="search">
+      <a class="topback" id="topback" href="#/when" aria-label="返回"></a>
+      <label><span id="topsearch-ic"></span><input id="topsearch-q" type="search" placeholder="搜尋" aria-label="搜尋" enterkeyhint="search" autocomplete="off"></label>
+    </form>
     <button class="lib-btn sm" id="lib-btn-m" type="button" aria-haspopup="dialog" hidden></button>
+    <i class="topbar-bar" id="topbar-bar"></i>
   </header>
   <main id="view" tabindex="-1"></main>
   <nav class="tabbar" id="tabbar"></nav>
