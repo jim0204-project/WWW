@@ -272,6 +272,10 @@ export const mosaic = (covers) => h('span', { class: `mosaic n${Math.min(4, cove
 /** 在照片上框出臉的位置（x、y、w、h 都是 0～1） */
 export const boxStyle = (x, y, w, hh) => ({ left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${hh * 100}%` });
 
+export async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast('已複製', 'ok'); } catch { toast('請手動選取複製', 'err'); }
+}
+
 /** 分段切換鈕。options：[[值, 文字]…]；按下時呼叫 pick(值) */
 export function segmented(options, value, pick) {
   const buttons = options.map(([v, t]) => h('button', { class: v === value ? 'on' : '', onclick: () => {

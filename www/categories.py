@@ -157,12 +157,12 @@ classifier = Classifier()
 
 
 def pending() -> list[int]:
-    return db.col("SELECT m.id FROM media m WHERE m.kind=0 AND (m.processed & 1) AND NOT EXISTS"
-                  "(SELECT 1 FROM media_emb e WHERE e.media_id=m.id) ORDER BY m.taken_at DESC")
+    return db.col("SELECT m.id FROM media m WHERE (m.processed & 1) AND NOT EXISTS"
+                  "(SELECT 1 FROM media_emb e WHERE e.media_id=m.id) ORDER BY m.kind, m.taken_at DESC")      # 影片用封面算特徵（搜尋用），不分類
 
 
 def classify_batch(root: str, ids: list[int]) -> None:
-    rows = db.q(f"SELECT id, path, name, camera FROM media WHERE id IN ({db.marks(ids)})", ids)
+    rows = db.q(f"SELECT id, path, name, camera, kind FROM media WHERE id IN ({db.marks(ids)})", ids)
     good, ims, flags, bad = [], [], [], []
     for r in rows:
         try:
@@ -172,7 +172,7 @@ def classify_batch(root: str, ids: list[int]) -> None:
             bad.append(r["id"])                       # 沒有縮圖（檔案損壞）：記下來，不再重試
             continue
         f = 0
-        if not r["camera"]:
+        if not r["camera"] and r["kind"] == 0:
             f |= F_TAG if _has_tag(os.path.join(root, r["path"]), r["name"]) else 0
             f |= F_BAR if has_status_bar(im) else 0
         good.append(r)
@@ -187,7 +187,8 @@ def classify_batch(root: str, ids: list[int]) -> None:
             for r, e, f, k in zip(good, emb, flags, cats):
                 c.execute("INSERT OR REPLACE INTO media_emb(media_id, emb, flags) VALUES(?,?,?)",
                           (r["id"], e.astype(np.float16).tobytes(), f))
-                c.execute("UPDATE media SET category=? WHERE id=? AND cat_manual=0", (k, r["id"]))
+                if r["kind"] == 0:
+                    c.execute("UPDATE media SET category=? WHERE id=? AND cat_manual=0", (k, r["id"]))
         for m in bad:
             c.execute("INSERT OR REPLACE INTO media_emb(media_id, emb, flags) VALUES(?,NULL,0)", (m,))
         c.commit()
@@ -198,7 +199,7 @@ def reapply_if_needed() -> None:
     if db.kv_get("cat_rules") == RULES:
         return
     rows = db.q("SELECT e.media_id id, e.emb, e.flags, m.camera FROM media_emb e JOIN media m ON m.id=e.media_id "
-                "WHERE e.emb IS NOT NULL AND m.cat_manual=0")
+                "WHERE e.emb IS NOT NULL AND m.cat_manual=0 AND m.kind=0")
     for i in range(0, len(rows), 2000):
         part = rows[i:i + 2000]
         cats = classifier.decide(unpack(part), [r["flags"] for r in part], [bool(r["camera"]) for r in part])
@@ -219,7 +220,7 @@ def summary() -> dict:
             continue
         covers = db.col("SELECT id FROM media WHERE category=? AND twin_of IS NULL ORDER BY taken_at DESC, id DESC LIMIT 4", (r["k"],))
         out.append({"key": r["k"], "name": NAMES[r["k"]], "count": r["n"], "bytes": r["b"], "covers": covers})
-    return {"categories": out, "small": small, "least": least, "images": images, "done": db.count("media_emb"),
+    return {"categories": out, "small": small, "least": least, "images": images, "done": db.count("media_emb e JOIN media m ON m.id=e.media_id WHERE m.kind=0"),
             "available": classifier.available, "names": NAMES}
 
 

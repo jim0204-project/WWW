@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from . import categories, dates, db, facecheck, faces, imaging, meta, twins
+from . import categories, dates, db, facecheck, faces, imaging, meta, ocr, twins
 from .config import IMAGE_EXT, SKIP_DIRS, VIDEO_EXT, bind_lib, cfg, current_lib, use_lib
 from .geo import geocoder
 
@@ -164,7 +164,8 @@ class Scanner:
             if (done and self._face_quality() and self._cluster() and self._judge_faces()
                     and self._classify(root) and self._hash(root)):
                 twins.refresh()                    # 完全相同的檔案要比對完才知道
-                break
+                if self._read_text(root):          # 要很久，放最後；中途有新檔案會先回去處理
+                    break
             if self._stop.is_set() or self.root() is None:
                 return
         self._set(last_scan=time.time())
@@ -291,6 +292,7 @@ class Scanner:
                         rows_upd.append((*vals, mid))
                         faces.remove_media_faces(mid)
                         db.execute("DELETE FROM media_emb WHERE media_id=?", (mid,))
+                        db.execute("DELETE FROM media_text WHERE media_id=?", (mid,))
                         imaging.remove_derived(mid)
                 db.executemany(f"INSERT OR IGNORE INTO media(path, {', '.join(cols)}) VALUES(?, {db.marks(cols)})", rows_new)
                 db.executemany(f"UPDATE media SET {', '.join(c + '=?' for c in cols)}, processed=0, dhash=NULL, sha=NULL WHERE id=?", rows_upd)
@@ -419,6 +421,13 @@ class Scanner:
         categories.reapply_if_needed()
         return self._batches("classify", "照片分類中", categories.pending(), categories.BATCH,
                              lambda part: categories.classify_batch(str(root), part), load=categories.classifier.load)
+
+    def _read_text(self, root: Path) -> bool:
+        """讀出圖片裡的文字，供搜尋。"""
+        if not ocr.reader.available:
+            return True
+        return self._batches("text", "讀取圖片裡的文字", ocr.pending(), ocr.BATCH,
+                             lambda part: ocr.reader.batch(str(root), part), load=ocr.reader.load)
 
     # ------------------------------------------------------------ 3. 重複檔雜湊
     def _hash(self, root: Path) -> bool:

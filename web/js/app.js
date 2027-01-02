@@ -3,6 +3,7 @@ import { h, en, icon, get, post, num, emit, on, toast, frozen, pageHead, emptyBo
 import { MediaGrid, filterBar } from './grid.js';
 import { openViewer } from './viewer.js';
 import { selectMode } from './select.js';
+import { searchView, searchBox } from './search.js';
 import { memoryStrip, memoriesView } from './memories.js';
 import { peopleView, personView, looseView } from './people.js';
 import { categoriesView, categoryView } from './categories.js';
@@ -40,7 +41,7 @@ async function whenView(v) {
   const sub = h('p', {}, ' ');
   const selBtn = h('button', { class: 'btn' }), selBar = h('div', { class: 'stickybar' });
   const page = h('div', { class: 'page' },
-    frozen(pageHead('時間', sub, selBtn)));
+    frozen(pageHead('時間', sub, h('div', { class: 'row headacts' }, searchBox(), selBtn))));
   v.replaceChildren(page);
   const bar = filterBar({ filters, onChange: (f) => {
     picking.stop(); grid.setFilters(f);
@@ -87,6 +88,7 @@ async function route() {
     else if (section === 'where') c = await placesView(view, params);
     else if (section === 'category') c = parts[1] ? await categoryView(view, parts[1]) : await categoriesView(view);
     else if (section === 'tools') c = await toolsView(view, parts.slice(1).join('/'));
+    else if (section === 'search') { section = 'when'; c = await searchView(view, params); }
     else if (section === 'settings') c = await settingsView(view);
     else if (section === 'connect') { section = 'settings'; c = await connectView(view); }
     else { section = 'when'; c = parts[1] === 'today' ? await memoriesView(view, params) : await whenView(view); }
@@ -127,7 +129,7 @@ window.addEventListener('hashchange', route);
 on('route-refresh', route);
 
 // ---------------------------------------------------------------- 掃描狀態
-const PHASE = { index: '掃描資料夾', meta: '讀取拍攝資訊', geo: '更新地名資料', process: '縮圖與人臉辨識', cluster: '人物分類', classify: '照片分類', hash: '比對重複檔案' };
+const PHASE = { index: '掃描資料夾', meta: '讀取拍攝資訊', geo: '更新地名資料', process: '縮圖與人臉辨識', cluster: '人物分類', classify: '照片分類', hash: '比對重複檔案', text: '讀取圖片裡的文字' };
 let lastKey = '', pollTimer = 0;
 async function poll() {
   clearTimeout(pollTimer);

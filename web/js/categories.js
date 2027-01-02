@@ -16,7 +16,7 @@ export async function categoriesView(view) {
     const left = Math.max(0, d.images - d.done), top = view.scrollTop;
     page.replaceChildren(
       frozen(pageHead('分類',
-        h('p', {}, !d.available ? '還沒有分類模型。再執行一次「時地人安裝檔」，在「模型與資料」那一步勾選分類模型就會補上。'
+        h('p', {}, !d.available ? '還沒有分類模型。再執行一次「時地人安裝檔」，在「模型與資料」那一步勾選分類與搜尋模型就會補上。'
           : left ? `已分析 ${num(d.done)} / ${num(d.images)} 張照片，結果會持續增加` : `依照片內容自動分成 ${num(d.categories.length)} 類，全部在這台電腦上辨識`))),
       d.categories.length ? h('div', { class: 'cats' }, d.categories.map((c) => h('a', { class: 'cat', href: `#/category/${c.key}` },
         mosaic(c.covers), h('b', {}, c.name), h('small', {}, `${num(c.count)} 張・${fmtBytes(c.bytes)}`))))

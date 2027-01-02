@@ -31,7 +31,7 @@ MAX_FILE = 20 * 1024 * 1024
 ALLOW = (".gitignore", ".gitattributes", "README.md", "README.en.md", "LICENSE", "docs", "app.pyw", "start.bat", "requirements.txt", "時地人安裝檔.exe",
          "www", "web", "tools", "assets", "installer")
 INTRO = ("docs/intro.zh-TW.png", "docs/intro.en.png")        # 介紹圖：由 tools/build_intro.py 畫出來的，沒有用到照片
-TEXT = (".py", ".pyw", ".js", ".css", ".html", ".md", ".txt", ".json", ".bat", ".cs", ".webmanifest", ".manifest", ".svg", "")
+TEXT = (".py", ".pyw", ".ps1", ".js", ".css", ".html", ".md", ".txt", ".json", ".bat", ".cs", ".webmanifest", ".manifest", ".svg", "")
 
 _lock = threading.Lock()
 state: dict = {"running": False, "message": "", "error": None, "last_push": None, "public": None}

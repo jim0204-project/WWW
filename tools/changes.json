@@ -1,4 +1,8 @@
 {
+  "1.17.0": {
+    "zh": ["搜尋圖片裡的文字：帳號、金額、姓名", "搜尋照片內容：狗、白色汽車", "看照片時可以複製圖片裡的文字"],
+    "en": ["Search the text inside pictures", "Search what photos show, like “dog”", "Copy the text found in a picture"]
+  },
   "1.16.0": {
     "zh": ["介面可以切換繁體中文和英文", "安裝檔也有英文，左下角切換", "地名可以顯示英文", "改版時自動更新說明和介紹圖"],
     "en": ["Use it in English or Traditional Chinese", "The installer speaks English too", "Place names in English", "Release notes and this image stay up to date"]

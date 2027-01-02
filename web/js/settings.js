@@ -1,5 +1,5 @@
 // 設定、遠端連線（QR code）
-import { h, icon, get, post, num, fmtBytes, toast, attempt, emit, frozen, confirmDialog, pageHead, stat, switchBox, setRow, segmented, locale, en } from './ui.js';
+import { h, icon, get, post, num, fmtBytes, toast, attempt, emit, frozen, confirmDialog, pageHead, stat, switchBox, setRow, segmented, locale, en, copyText } from './ui.js';
 import { lang, setLang } from './i18n.js';
 import { backupCard, publishCard, portRow } from './system.js';
 import { browseBtn, usersCard } from './libraries.js';
@@ -46,7 +46,7 @@ function remoteCard(r) {
         h('div', { class: 'grow', style: { minWidth: '240px' } },
           h('div', { class: 'url' }, r.remote),
           h('div', { class: 'row', style: { margin: '10px 0 14px' } },
-            h('button', { class: 'btn sm', html: `${icon('copy')}複製網址`, onclick: async () => { try { await navigator.clipboard.writeText(r.remote); toast('已複製', 'ok'); } catch { toast('請手動選取複製', 'err'); } } }),
+            h('button', { class: 'btn sm', html: `${icon('copy')}複製網址`, onclick: () => copyText(r.remote) }),
             h('a', { class: 'btn sm', href: r.remote, target: '_blank', rel: 'noopener', html: `${icon('link')}開啟` })),
           h('b', {}, '加到手機桌面變成 App'),
           h('ul', { class: 'sub', style: { margin: '6px 0 0', paddingLeft: '20px' } },

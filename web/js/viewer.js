@@ -1,6 +1,6 @@
 // 全螢幕檢視器：照片 / 影片、左右切換、縮放、資訊面板（時 · 人 · 地）、人臉命名
 import { h, icon, get, post, num, modal, fmtDateTime, fmtBytes, fmtDur, placeName, toast, attempt, confirmDialog,
-  isMobile, emit, loadLeaflet, TILE_URL, TILE_ATTR, askDate, learnToast, boxStyle, personCard } from './ui.js';
+  isMobile, emit, loadLeaflet, TILE_URL, TILE_ATTR, askDate, learnToast, boxStyle, personCard, copyText } from './ui.js';
 
 export const staticSource = (items) => ({
   total: items.length, items,
@@ -345,6 +345,8 @@ export function openViewer(source, index, opts = {}) {
         } }), d.taken_orig ? h('button', { class: 'btn sm ghost', onclick: () => setDate('/api/dates/reset', {}, '已還原成原本的日期') }, '還原') : null)),
       sec('green', 'pin', '地點 WHERE', ...where),
       sec('orange', 'users', '人物 WHO', people),
+      d.text ? sec('navy', 'search', '圖片裡的文字', h('pre', { class: 'ocrtext', translate: 'no' }, d.text),
+        h('button', { class: 'btn sm', style: { marginTop: '8px' }, html: `${icon('copy')}複製文字`, onclick: () => copyText(d.text) })) : null,
       sec('navy', d.kind === 1 ? 'video' : 'image', '檔案', h('dl', {},
         ...row('名稱', d.name), ...row('分類', d.category_name), ...row('位置', d.path), ...row('另外還有', d.copies.map((c) => h('div', {}, `${c.path}（${fmtBytes(c.size)}）`))), ...row('大小', fmtBytes(d.size)),
         ...row('尺寸', d.width ? `${d.width} × ${d.height}` : ''), ...row('長度', d.kind === 1 ? fmtDur(d.duration) : ''),

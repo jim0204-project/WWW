@@ -11,6 +11,12 @@ All analysis happens on your computer. Your photos are not uploaded anywhere.
 ## What’s new
 
 <!-- changes -->
+**1.17.0**
+
+- Search the text inside pictures
+- Search what photos show, like “dog”
+- Copy the text found in a picture
+
 **1.16.0**
 
 - Use it in English or Traditional Chinese
@@ -38,7 +44,7 @@ You need Windows 10 or 11 (64-bit), an internet connection and about 1.5 GB of s
    | --- | --- | --- | --- |
    | YuNet | Finding faces | 0.2 MB | OpenCV Zoo |
    | ArcFace (buffalo_l) | Recognizing the same person (non-commercial use only) | 275 MB | InsightFace |
-   | CLIP ViT-B/16 | Sorting photos by type | 329 MB | OpenAI, ONNX version by Xenova |
+   | CLIP ViT-B/16 | Sorting photos by type, searching by content | 391 MB | OpenAI, ONNX version by Xenova |
    | cities1000 and others | Offline place names | 13 MB | GeoNames |
 
 5. **Viewing from your phone.** If you want this, the installer helps you set up Tailscale.
@@ -63,6 +69,7 @@ The PC has to be on while you view photos from your phone.
 - **When:** photos in order of date taken. The date comes from the photo’s EXIF data, then the video’s own data, then the file name, then the modified time. “On this day” shows the same day in past years.
 - **Where:** a world map. Move or zoom it to list what was taken there. Place names work offline. Names for a new country are downloaded from GeoNames; only the country code is sent, never your photo locations.
 - **Who:** faces are found and grouped for you. Name one face and WWW finds the rest. Confirm or correct a few and it learns from your answers.
+- **Search:** type words or numbers that appear in a picture (an account number, an amount or a name on a transfer screenshot), or something the photo shows (“dog”, “white car”, “birthday cake”), in English or Chinese. Text is read with the recognition built into Windows and content is matched with CLIP, all on your PC. The text is not included in database backups.
 - **Types:** screenshots, receipts, documents, food, pets, scenery and more, recognized on your PC.
 - **Organize folder:** moves files into year / month folders and names them by date taken, such as `2026_10_12_14_30.jpg`. You see a preview first and can undo it afterwards.
 - **Duplicates and large files:** finds photos and videos stored more than once, look-alikes, and the files that take up the most space. Deleted files go to the Windows Recycle Bin.
@@ -98,6 +105,7 @@ Your photo index, faces, names and settings are stored in `data\` and never leav
 The code in this project is released under the [MIT License](LICENSE). Models and data are downloaded separately and keep their own terms:
 
 - Face recognition model ArcFace `w600k_r50` (InsightFace buffalo_l): **non-commercial use only**. Face detection model YuNet (OpenCV Zoo): MIT.
-- Photo type model CLIP ViT-B/16 (OpenAI): MIT, ONNX files from Hugging Face `Xenova/clip-vit-base-patch16`.
+- Types and search model CLIP ViT-B/16 (OpenAI): MIT, ONNX files from Hugging Face `Xenova/clip-vit-base-patch16`.
+- The Chinese-English word list `assets/models/zh_en.npz` is derived from [CC-CEDICT](https://cc-cedict.org) and is licensed under CC BY-SA 4.0, not MIT.
 - Map tiles © OpenStreetMap contributors, loaded from OpenStreetMap while you view the map. The map component is Leaflet (BSD 2-Clause).
 - Place names © GeoNames (CC BY 4.0). Chinese conversion uses OpenCC dictionaries.

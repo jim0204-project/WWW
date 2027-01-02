@@ -77,6 +77,9 @@ def _snapshot(lib: int, dest: Path) -> dict:
     try:
         src.backup(dst)
         dst.execute("PRAGMA journal_mode=DELETE")
+        dst.execute("DELETE FROM media_text")                 # 圖片裡讀出來的文字（帳號等）不放進備份；還原後會重新讀
+        dst.commit()
+        dst.execute("VACUUM")
         _check(dst)
         one = lambda q: dst.execute(q).fetchone()[0]          # noqa: E731
         return {"media": one("SELECT COUNT(*) FROM media"), "named": one("SELECT COUNT(*) FROM persons WHERE name != ''")}

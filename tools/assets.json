@@ -26,14 +26,22 @@
       }]
     },
     {
-      "id": "category", "name": "分類模型 CLIP", "size": "329 MB",
-      "why": "分出截圖、收據、美食、風景…", "without": "分類功能不能用",
-      "en": {"name": "Photo type model CLIP", "why": "Sorts screenshots, receipts, food, scenery…", "without": "sorting by type will not work"},
-      "page": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model.onnx",
+      "id": "category", "name": "分類與搜尋模型 CLIP", "size": "391 MB",
+      "why": "分出截圖、收據、美食…，也能輸入「狗」「白色汽車」找照片", "without": "分類和照片內容搜尋不能用",
+      "en": {"name": "Types and search model CLIP", "why": "Sorts screenshots, receipts, food…, and finds photos by words like “dog”", "without": "types and search will not work"},
+      "page": "https://huggingface.co/Xenova/clip-vit-base-patch16/tree/342fdf2f67aded64d138ff074745fb4a5d2bba5f",
       "files": [{
         "url": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/vision_model.onnx",
         "dest": "data/models/clip_vitb16_visual.onnx", "min": 300000000,
         "sha256": "b5170b47c0ecc667c9af5b42ed460c341377706d1466d177798c65fe49ea1e6b"
+      }, {
+        "url": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/onnx/text_model_quantized.onnx",
+        "dest": "data/models/clip_vitb16_text.onnx", "min": 60000000,
+        "sha256": "9106b51e6c663a56b99182ec617c2b3d53577b037e7e24a7717eb78048a0c97a"
+      }, {
+        "url": "https://huggingface.co/Xenova/clip-vit-base-patch16/resolve/342fdf2f67aded64d138ff074745fb4a5d2bba5f/merges.txt",
+        "dest": "data/models/clip_merges.txt", "min": 500000,
+        "sha256": "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
       }]
     },
     {

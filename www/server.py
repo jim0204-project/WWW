@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import logging
 import os
 import re
@@ -17,8 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel
 
-from . import (__version__, backup, categories, dates, db, dupes, faces, facecheck, follow, icloud, imaging, learn, libs, organize,
-               publish, remote, syncer, twins)
+from . import (__version__, backup, categories, dates, db, dupes, faces, facecheck, follow, icloud, imaging, learn, libs, ocr, organize,
+               publish, remote, search, syncer, twins)
 from .config import APP_NAME, FFMPEG, PORT, WEB, WEB_IMAGE_EXT, WEB_VIDEO_EXT, cfg, current_lib, lib_of_item, use_lib
 from .geo import geocoder
 from .scanner import ensure_thumb, scanner, scanners
@@ -179,6 +180,14 @@ def build_where(p) -> tuple[str, list]:
     if q := (p.get("q") or "").strip():
         like = f"%{_like(q)}%"
         add("(m.path LIKE ? ESCAPE '\\' OR m.id IN (SELECT twin_of FROM media WHERE path LIKE ? ESCAPE '\\'))", like, like)
+    if text := (p.get("text") or "").strip():                    # 圖片裡的文字
+        sql, args = ocr.where(text[:200])
+        add(f"m.id IN ({sql})", *args)
+    if look := (p.get("look") or "").strip():                    # 照片內容；一定要放最後，media_list 用最後一個參數排順序
+        sql = " WHERE " + " AND ".join(w)
+        en = search.english(look[:200])[0]
+        ids = search.engine.rank(en, db.col(f"SELECT m.id FROM media m{sql}", a), (sql, *a)) if en and search.engine.available else []
+        add("m.id IN (SELECT value FROM json_each(?))", json.dumps(ids))
     return " WHERE " + " AND ".join(w), a
 
 
@@ -461,10 +470,28 @@ def memories(on: str):
 @app.get("/api/media")
 def media_list(request: Request, offset: int = 0, limit: int = 240):
     where, args = build_where(request.query_params)
-    limit = max(1, min(1000, limit))
-    rows = db.q(f"SELECT m.id, m.kind, m.taken_at, m.width, m.height, m.duration, m.name, m.size FROM media m{where} "
-                "ORDER BY m.taken_at DESC, m.id DESC LIMIT ? OFFSET ?", args + [limit, max(0, offset)])
+    limit, offset = max(1, min(1000, limit)), max(0, offset)
+    sql = f"SELECT m.id, m.kind, m.taken_at, m.width, m.height, m.duration, m.name, m.size FROM media m{where} "
+    if request.query_params.get("look"):                         # 從最像的排起
+        at = {i: n for n, i in enumerate(json.loads(args[-1]))}
+        rows = sorted(db.q(sql, args), key=lambda r: at[r["id"]])[offset:offset + limit]
+    else:
+        rows = db.q(sql + "ORDER BY m.taken_at DESC, m.id DESC LIMIT ? OFFSET ?", args + [limit, offset])
     return {"offset": offset, "items": [list(r) for r in rows]}
+
+
+@app.get("/api/search")
+def search_info(request: Request, q: str = ""):
+    """搜尋「圖片裡的文字」和「照片內容」各有幾個。"""
+    p = {k: v for k, v in request.query_params.items() if k not in ("q", "text", "look")}
+    out = {"read": ocr.progress(), "look_available": search.engine.available, "text": 0, "look": 0, "english": "", "lost": []}
+    if q.strip():
+        for k in ("text", "look"):
+            where, args = build_where({**p, k: q})
+            out[k] = db.val(f"SELECT COUNT(*) FROM media m{where}", args)
+        out["english"], out["lost"] = search.english(q[:200])
+        out["visual"] = search.visual(q[:200])
+    return out
 
 
 @app.get("/api/folders")
@@ -499,6 +526,7 @@ def media_detail(mid: int):
     d.pop("dhash")
     place = db.q1("SELECT cc, country, region, city FROM places WHERE id=?", (d["place_id"],))
     d["place"] = dict(place) if place else None
+    d["text"] = db.val("SELECT text FROM media_text WHERE media_id IN (?, ?)", (mid, d["twin_of"] or mid)) or ""
     d["category_name"] = categories.NAMES.get(d.get("category") or "", "")
     d["faces"] = [dict(f) for f in db.q(
         "SELECT f.id, f.x, f.y, f.w, f.h, f.person_id, p.name FROM faces f LEFT JOIN persons p ON p.id=f.person_id "

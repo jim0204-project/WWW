@@ -39,7 +39,7 @@ EN = {
     "抓出重複照片": "Find duplicate photos", "同一張存了好幾份，也能一次找出來": "Extra copies of the same photo, found at once", "保留": "Keep", "重複": "Copy", "回收筒": "Recycle Bin",
     "一鍵改名": "1-click rename", "檔名改成拍攝時間，": "Files named by date taken,", "還會依年月放進資料夾": "sorted by year and month",
     "自動分類": "Sorted by type", "截圖、發票、美食、風景": "Screenshots, receipts, food", "修正日期": "Fix dates", "找回照片真正的拍攝時間": "Recovers the real date taken",
-    "歷史上的今天": "On this day", "看往年同一天的照片": "Same day in past years", "找出大檔案": "Large files", "挑出最佔空間的影片": "Videos that fill your disk",
+    "歷史上的今天": "On this day", "看往年同一天的照片": "Same day in past years", "打字找照片": "Type to search", "帳號、金額、狗、白色汽車": "Text in pictures, dog, white car",
     "多人使用": "For the family", "每個人有自己的照片庫": "Everyone has their own library", "照片不上傳": "Nothing uploaded", "分析都在自己電腦完成": "All done on your own PC",
     "這一版更新": "What’s new", "支援繁體中文與英文　·　開放原始碼，MIT 授權": "English and Traditional Chinese  ·  Open source, MIT License", "地圖資料：GeoNames": "Map data: GeoNames",
 }

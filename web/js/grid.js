@@ -29,7 +29,7 @@ export function filterParams(fixed = {}, f = {}) {
     place: f.place || fixed.place || [],
     cc: f.cc || '', region: f.cc ? (f.region ?? '') : '',
     cat: fixed.cat || '', folder: f.folder || '',
-    batch: fixed.batch || '', on: fixed.on || '', bbox: fixed.bbox || '', gps: fixed.gps || '', src: f.src || fixed.src || '',
+    batch: fixed.batch || '', on: fixed.on || '', bbox: fixed.bbox || '', gps: fixed.gps || '', text: fixed.text || '', look: fixed.look || '', src: f.src || fixed.src || '',
   };
 }
 
